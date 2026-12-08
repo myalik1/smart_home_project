@@ -12,16 +12,31 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSettings>
 #include <QStatusBar>
 #include <QStyle>
 #include <QTabWidget>
 #include <QTimer>
 
+namespace {
+
+QUrl loadSavedGatewayOrigin() {
+    QSettings settings(QStringLiteral("SmartHome"), QStringLiteral("SmartHomeGui"));
+    const QString saved = settings.value(
+        QStringLiteral("gateway/url"),
+        QStringLiteral("http://127.0.0.1:8001")).toString().trimmed();
+    return QUrl(saved.isEmpty() ? QStringLiteral("http://127.0.0.1:8001") : saved);
+}
+
+} // namespace
+
 MainWindow::MainWindow(QWidget *parent)
-    : MainWindow(QUrl(QStringLiteral("http://127.0.0.1:8001/api/v1")),
-                 QUrl(QStringLiteral("ws://127.0.0.1:8001/ws/telemetry")),
+    : MainWindow(buildGatewayEndpoints(loadSavedGatewayOrigin()).first,
+                 buildGatewayEndpoints(loadSavedGatewayOrigin()).second,
                  5000,
-                 parent) {}
+                 parent) {
+    persistGatewayUrl_ = true;
+}
 
 MainWindow::MainWindow(const QUrl &restBaseUrl,
                        const QUrl &wsUrl,
@@ -220,27 +235,61 @@ void MainWindow::startGatewaySync() {
     wsClient_->connectToGateway();
 }
 
-void MainWindow::onGatewayUrlApplyRequested(const QUrl &gatewayOrigin) {
-    QUrl restUrl = gatewayOrigin;
-    restUrl.setPath(QStringLiteral("/api/v1"));
+QPair<QUrl, QUrl> MainWindow::buildGatewayEndpoints(const QUrl &gatewayOrigin) {
+    QUrl base = gatewayOrigin;
+    base.setQuery(QString());
+    base.setFragment(QString());
+    if (base.scheme().isEmpty()) {
+        base = QUrl(QStringLiteral("http://") + gatewayOrigin.toString());
+    }
 
-    QUrl wsUrl = gatewayOrigin;
-    wsUrl.setScheme(gatewayOrigin.scheme().toLower() == QStringLiteral("https")
+    QString path = base.path();
+    while (path.endsWith(QLatin1Char('/'))) {
+        path.chop(1);
+    }
+    if (path.endsWith(QStringLiteral("/api/v1"), Qt::CaseInsensitive)) {
+        path.chop(QStringLiteral("/api/v1").size());
+    }
+    while (path.endsWith(QLatin1Char('/'))) {
+        path.chop(1);
+    }
+
+    QUrl restUrl = base;
+    restUrl.setPath(path + QStringLiteral("/api/v1"));
+
+    QUrl wsUrl = base;
+    wsUrl.setScheme(base.scheme().toLower() == QStringLiteral("https")
                         ? QStringLiteral("wss")
                         : QStringLiteral("ws"));
-    wsUrl.setPath(QStringLiteral("/ws/telemetry"));
+    wsUrl.setPath(path + QStringLiteral("/ws/telemetry"));
+
+    return qMakePair(restUrl, wsUrl);
+}
+
+void MainWindow::onGatewayUrlApplyRequested(const QUrl &gatewayOrigin) {
+    const auto endpoints = buildGatewayEndpoints(gatewayOrigin);
+    if (persistGatewayUrl_) {
+        QUrl originToSave = endpoints.first;
+        QString basePath = originToSave.path();
+        if (basePath.endsWith(QStringLiteral("/api/v1"), Qt::CaseInsensitive)) {
+            basePath.chop(QStringLiteral("/api/v1").size());
+        }
+        originToSave.setPath(basePath);
+        QSettings settings(QStringLiteral("SmartHome"), QStringLiteral("SmartHomeGui"));
+        settings.setValue(QStringLiteral("gateway/url"), originToSave.toString());
+    }
 
     hideAlertBanner();
     gatewayOnline_ = false;
-    apiClient_->setBaseUrl(restUrl);
-    wsClient_->connectToGateway(wsUrl);
+    apiClient_->setBaseUrl(endpoints.first);
+    wsClient_->connectToGateway(endpoints.second);
 
     apiClient_->getDevices();
     apiClient_->getHealth();
     apiClient_->getRules();
     analyticsWidget_->requestRefresh();
 
-    statusBar()->showMessage(tr("URL шлюза обновлён: %1").arg(gatewayOrigin.toString()), 4000);
+    statusBar()->showMessage(tr("URL шлюза обновлён: %1").arg(endpoints.first.toString()), 4000);
 }
 
 void MainWindow::onHealthReceived(const smarthome::net::HealthStatus &health) {
@@ -257,6 +306,10 @@ void MainWindow::onHealthReceived(const smarthome::net::HealthStatus &health) {
         hideAlertBanner();
     } else {
         updateBadgeState(mqttStatusLabel_, tr("MQTT: Отключён"), QStringLiteral("error"));
+    }
+
+    if (health.registeredDevicesCount > 0) {
+        dashboardWidget_->syncOnlineDevices(health.onlineDevices);
     }
 
     rulesSettingsWidget_->setHealthStatus(health);

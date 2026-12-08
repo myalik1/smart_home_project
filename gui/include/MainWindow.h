@@ -4,6 +4,7 @@
 #include "net/DtoModels.h"
 
 #include <QMainWindow>
+#include <QPair>
 #include <QUrl>
 
 class QFrame;
@@ -52,6 +53,8 @@ public:
     bool isAlertBannerVisible() const;
     QString alertBannerText() const;
 
+    static QPair<QUrl, QUrl> buildGatewayEndpoints(const QUrl &gatewayOrigin);
+
 private slots:
     void onHealthReceived(const smarthome::net::HealthStatus &health);
     void onCommandSent(const smarthome::net::CommandResult &result);
@@ -93,6 +96,7 @@ private:
 
     int healthPollIntervalMs_ = 5000;
     bool gatewayOnline_ = false;
+    bool persistGatewayUrl_ = false;
 };
 
 #endif // SMARTHOME_GUI_MAINWINDOW_H

@@ -11,6 +11,7 @@
 class QGridLayout;
 class QLabel;
 class QPushButton;
+class QTimer;
 
 namespace smarthome::ui {
 
@@ -30,6 +31,9 @@ public:
     DeviceCardWidget *cardForDevice(const QString &deviceName) const;
     QString summaryText() const;
 
+    void setOnlineTimeoutMs(qint64 timeoutMs);
+    void syncOnlineDevices(const QStringList &onlineDevices);
+
 public slots:
     void setDevices(const QVector<smarthome::net::DeviceStatus> &devices);
     void updateTelemetry(const smarthome::net::DeviceTelemetry &telemetry);
@@ -39,6 +43,7 @@ signals:
     void commandRequested(const QString &deviceName, const smarthome::net::CommandRequest &command);
 
 private:
+    void checkDeviceTimeouts();
     void relayoutCards();
     void updateSummary();
     DeviceCardWidget *getOrCreateCard(const QString &deviceName, const QString &deviceType);
@@ -49,6 +54,8 @@ private:
     QPushButton *refreshButton_;
     QWidget *gridHost_;
     QGridLayout *cardsGrid_;
+    QTimer *onlineTimeoutTimer_;
+    qint64 onlineTimeoutMs_ = 12000;
     QHash<QString, DeviceCardWidget *> cardsByName_;
 };
 

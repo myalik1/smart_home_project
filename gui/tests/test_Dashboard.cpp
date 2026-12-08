@@ -258,6 +258,7 @@ private slots:
 
         // Live telemetry switches Offline -> Online and updates metrics
         DeviceTelemetry hygroLive = hygro;
+        hygroLive.timestamp = QDateTime::currentMSecsSinceEpoch();
         hygroLive.currentHumidity = 55.0;
         dashboard.updateTelemetry(hygroLive);
 
@@ -308,7 +309,8 @@ private slots:
 
         // Broadcast live telemetry over WebSocket -> Plug1 becomes Online with new power
         server.broadcastWsJson(QStringLiteral(
-            R"({"deviceName":"Plug1","deviceType":"Plug","timestamp":1762605099000,"timestampIso":"2026-11-25T00:20:00.000+00:00","isOn":true,"currentPower":245.5})"));
+            R"({"deviceName":"Plug1","deviceType":"Plug","timestamp":%1,"isOn":true,"currentPower":245.5})")
+            .arg(QDateTime::currentMSecsSinceEpoch()));
 
         auto *plugCard = window.dashboardWidget()->cardForDevice(QStringLiteral("Plug1"));
         QVERIFY(plugCard != nullptr);
@@ -443,6 +445,19 @@ private slots:
         thermCard->applyLiveTelemetry(thermHeat);
         QCOMPARE(thermCard->onButton()->property("activePower").toBool(), true);
         QCOMPARE(thermCard->offButton()->property("activePower").toBool(), false);
+        cmdSpy.clear();
+
+        // Remembering last active thermostat mode across OFF -> ON
+        thermCard->modeComboBox()->setCurrentText(QStringLiteral("COOL"));
+        QCOMPARE(cmdSpy.count(), 1);
+        QCOMPARE(*cmdSpy.at(0).at(1).value<CommandRequest>().mode, QStringLiteral("COOL"));
+        cmdSpy.clear();
+
+        thermCard->offButton()->click();
+        thermCard->onButton()->click();
+        QCOMPARE(cmdSpy.count(), 2);
+        QCOMPARE(*cmdSpy.at(0).at(1).value<CommandRequest>().mode, QStringLiteral("OFF"));
+        QCOMPARE(*cmdSpy.at(1).at(1).value<CommandRequest>().mode, QStringLiteral("COOL"));
     }
 
     void testMainWindowSendsCommandsAndHandles503() {
@@ -588,6 +603,9 @@ private slots:
             }
             if (method == "GET" && target.contains("/history")) {
                 statusCode = 200;
+                if (target.contains("start_ts=1762600000000")) {
+                    return R"([{"deviceName":"Therm1","deviceType":"Thermostat","timestamp":1762601800000,"isOn":true,"currentTemperature":19.0,"targetTemperature":22.0,"mode":"HEAT"}])";
+                }
                 return "[]";
             }
             statusCode = 404;
@@ -612,6 +630,22 @@ private slots:
         QVERIFY(primarySeries != nullptr);
         QCOMPARE(primarySeries->count(), 2);
         QTRY_COMPARE_WITH_TIMEOUT(analytics->eventsTable()->rowCount(), 2, 2000);
+
+        // Switching to custom historical range isolates chart from subsequent live WS points
+        analytics->startDateTimeEdit()->setDateTime(QDateTime::fromMSecsSinceEpoch(1762600000000));
+        analytics->endDateTimeEdit()->setDateTime(QDateTime::fromMSecsSinceEpoch(1762603600000));
+        QCOMPARE(analytics->presetComboBox()->currentData().toInt(), -1);
+        analytics->requestRefresh();
+        QTRY_COMPARE_WITH_TIMEOUT(
+            qobject_cast<QLineSeries *>(analytics->chart()->series().first())->count(),
+            1,
+            2000);
+
+        server.broadcastWsJson(QStringLiteral(
+            R"({"deviceName":"Therm1","deviceType":"Thermostat","timestamp":%1,"isOn":true,"currentTemperature":21.9,"targetTemperature":23.0,"mode":"HEAT"})")
+            .arg(nowMs + 2000));
+        QTest::qWait(100);
+        QCOMPARE(qobject_cast<QLineSeries *>(analytics->chart()->series().first())->count(), 1);
     }
 
     void testRulesCrud409ConflictDiagnosticsAndUrlSwitch() {
@@ -858,6 +892,97 @@ private slots:
         lampCard->onButton()->click();
         QTRY_VERIFY_WITH_TIMEOUT(window.isAlertBannerVisible(), 3000);
         QVERIFY(window.alertBannerText().contains(QStringLiteral("Нет связи с MQTT-брокером")));
+    }
+
+    void testInitialSnapshotStaysOfflineAndTimeoutTransitionsToOffline() {
+        DashboardWidget dashboard;
+        dashboard.setOnlineTimeoutMs(350);
+
+        DeviceTelemetry plugInitTelemetry;
+        plugInitTelemetry.deviceName = QStringLiteral("Plug1");
+        plugInitTelemetry.deviceType = QStringLiteral("Plug");
+        plugInitTelemetry.currentPower = 12.0;
+        DeviceStatus offlinePlug = makeDeviceStatus(
+            QStringLiteral("Plug1"),
+            QStringLiteral("Plug"),
+            false,
+            plugInitTelemetry);
+        dashboard.setDevices({offlinePlug});
+
+        auto *plugCard = dashboard.cardForDevice(QStringLiteral("Plug1"));
+        QVERIFY(plugCard != nullptr);
+        QCOMPARE(plugCard->onlineBadgeText(), QStringLiteral("Offline"));
+
+        // Old SQLite initial snapshot must refresh metrics without marking Offline device Online
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        DeviceTelemetry staleSnapshot;
+        staleSnapshot.deviceName = QStringLiteral("Plug1");
+        staleSnapshot.deviceType = QStringLiteral("Plug");
+        staleSnapshot.timestamp = nowMs - 60000;
+        staleSnapshot.isOn = true;
+        staleSnapshot.currentPower = 123.4;
+        dashboard.updateTelemetry(staleSnapshot);
+
+        QCOMPARE(plugCard->onlineBadgeText(), QStringLiteral("Offline"));
+        QVERIFY(plugCard->metricsText().contains(QStringLiteral("123.4 Вт")));
+        QCOMPARE(dashboard.onlineCount(), 0);
+
+        // Fresh WS frame brings card Online, then local timeout returns it to Offline
+        DeviceTelemetry freshFrame = staleSnapshot;
+        freshFrame.timestamp = QDateTime::currentMSecsSinceEpoch();
+        freshFrame.currentPower = 200.0;
+        dashboard.updateTelemetry(freshFrame);
+
+        QCOMPARE(plugCard->onlineBadgeText(), QStringLiteral("Online"));
+        QCOMPARE(dashboard.onlineCount(), 1);
+
+        QTRY_COMPARE_WITH_TIMEOUT(plugCard->onlineBadgeText(), QStringLiteral("Offline"), 2000);
+        QCOMPARE(dashboard.onlineCount(), 0);
+
+        // Health endpoint online_devices synchronization also updates card state
+        bool lampOnline = true;
+        TestGatewayServer server([&](const QByteArray &,
+                                     const QByteArray &target,
+                                     const QByteArray &,
+                                     int &statusCode) -> QByteArray {
+            if (target == "/api/v1/devices") {
+                statusCode = 200;
+                return R"([{"deviceName":"Lamp1","deviceType":"Lamp","topic":"home/lamp1","isOnline":true,"telemetry":{"deviceName":"Lamp1","deviceType":"Lamp","isOn":true,"brightness":80}}])";
+            }
+            if (target == "/api/v1/health") {
+                statusCode = 200;
+                return lampOnline
+                    ? R"({"status":"ok","version":"1.0.0","mqtt_connected":true,"registered_devices_count":1,"online_devices":["Lamp1"]})"
+                    : R"({"status":"ok","version":"1.0.0","mqtt_connected":true,"registered_devices_count":1,"online_devices":[]})";
+            }
+            if (target == "/api/v1/rules" || target.contains("/history")) {
+                statusCode = 200;
+                return target == "/api/v1/rules" ? QByteArray(R"({"rules":[],"count":0})") : QByteArray("[]");
+            }
+            statusCode = 404;
+            return R"({"detail":"Not found"})";
+        });
+
+        MainWindow window(server.restUrl(), server.wsUrl(), 500);
+        QTRY_COMPARE_WITH_TIMEOUT(window.dashboardWidget()->deviceCount(), 1, 2000);
+        auto *lampCard = window.dashboardWidget()->cardForDevice(QStringLiteral("Lamp1"));
+        QVERIFY(lampCard != nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(lampCard->onlineBadgeText(), QStringLiteral("Online"), 2000);
+
+        lampOnline = false;
+        QTRY_COMPARE_WITH_TIMEOUT(lampCard->onlineBadgeText(), QStringLiteral("Offline"), 2000);
+    }
+
+    void testGatewayEndpointUrlNormalization() {
+        const auto tlsWithApiPrefix =
+            MainWindow::buildGatewayEndpoints(QUrl(QStringLiteral("https://192.168.1.10:8443/api/v1/")));
+        QCOMPARE(tlsWithApiPrefix.first, QUrl(QStringLiteral("https://192.168.1.10:8443/api/v1")));
+        QCOMPARE(tlsWithApiPrefix.second, QUrl(QStringLiteral("wss://192.168.1.10:8443/ws/telemetry")));
+
+        const auto localRootSlash =
+            MainWindow::buildGatewayEndpoints(QUrl(QStringLiteral("http://127.0.0.1:8001/")));
+        QCOMPARE(localRootSlash.first, QUrl(QStringLiteral("http://127.0.0.1:8001/api/v1")));
+        QCOMPARE(localRootSlash.second, QUrl(QStringLiteral("ws://127.0.0.1:8001/ws/telemetry")));
     }
 };
 

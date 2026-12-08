@@ -346,17 +346,28 @@ void AnalyticsWidget::appendLiveTelemetry(const smarthome::net::DeviceTelemetry 
         }
     }
 
-    liveEventsFeed_.prepend(telemetry);
-    if (liveEventsFeed_.size() > kHistoryTableLimit) {
-        liveEventsFeed_.resize(kHistoryTableLimit);
+    bool updatedExistingFeed = false;
+    for (int i = 0; i < liveEventsFeed_.size(); ++i) {
+        if (liveEventsFeed_[i].deviceName == telemetry.deviceName
+            && liveEventsFeed_[i].timestamp == telemetry.timestamp) {
+            liveEventsFeed_[i] = telemetry;
+            updatedExistingFeed = true;
+            break;
+        }
+    }
+    if (!updatedExistingFeed) {
+        liveEventsFeed_.prepend(telemetry);
+        if (liveEventsFeed_.size() > kHistoryTableLimit) {
+            liveEventsFeed_.resize(kHistoryTableLimit);
+        }
     }
 
     if (telemetry.deviceName == selectedDeviceName()) {
         const int presetMinutes = presetCombo_->currentData().toInt();
         if (presetMinutes > 0) {
             applyPresetRange(presetMinutes);
+            renderDeviceChart();
         }
-        renderDeviceChart();
     }
     renderEventsTable();
 }
@@ -389,18 +400,17 @@ void AnalyticsWidget::renderDeviceChart() {
     const int presetMinutes = presetCombo_->currentData().toInt();
 
     int liveCount = 0;
-    const auto &livePoints = liveHistoryByDevice_.value(deviceName);
-    for (const auto &pt : livePoints) {
-        if (pt.timestamp <= 0 || seenTimestamps.contains(pt.timestamp)) {
-            continue;
-        }
-        const bool withinRange = (presetMinutes > 0)
-            ? (pt.timestamp >= startTs)
-            : (pt.timestamp >= startTs && pt.timestamp <= endTs);
-        if (withinRange) {
-            seenTimestamps.insert(pt.timestamp);
-            merged.append(pt);
-            ++liveCount;
+    if (presetMinutes > 0) {
+        const auto &livePoints = liveHistoryByDevice_.value(deviceName);
+        for (const auto &pt : livePoints) {
+            if (pt.timestamp <= 0 || seenTimestamps.contains(pt.timestamp)) {
+                continue;
+            }
+            if (pt.timestamp >= startTs) {
+                seenTimestamps.insert(pt.timestamp);
+                merged.append(pt);
+                ++liveCount;
+            }
         }
     }
 

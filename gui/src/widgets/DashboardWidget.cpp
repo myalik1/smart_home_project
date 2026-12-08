@@ -1,12 +1,14 @@
 #include "widgets/DashboardWidget.h"
 #include "widgets/DeviceCardWidget.h"
 
+#include <QDateTime>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLayoutItem>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -41,12 +43,16 @@ DashboardWidget::DashboardWidget(QWidget *parent)
     , summaryLabel_(new QLabel(tr("Устройства: 0 | Онлайн: 0"), this))
     , refreshButton_(new QPushButton(tr("Обновить"), this))
     , gridHost_(new QWidget(this))
-    , cardsGrid_(new QGridLayout(gridHost_)) {
+    , cardsGrid_(new QGridLayout(gridHost_))
+    , onlineTimeoutTimer_(new QTimer(this)) {
     summaryLabel_->setObjectName(QStringLiteral("dashboardSummary"));
     refreshButton_->setObjectName(QStringLiteral("refreshDevicesButton"));
     gridHost_->setObjectName(QStringLiteral("dashboardGridHost"));
 
     connect(refreshButton_, &QPushButton::clicked, this, &DashboardWidget::refreshRequested);
+    onlineTimeoutTimer_->setInterval(1000);
+    connect(onlineTimeoutTimer_, &QTimer::timeout, this, &DashboardWidget::checkDeviceTimeouts);
+    onlineTimeoutTimer_->start();
 
     auto *toolbarLayout = new QHBoxLayout();
     toolbarLayout->addWidget(summaryLabel_);
@@ -108,6 +114,46 @@ void DashboardWidget::setDevices(const QVector<smarthome::net::DeviceStatus> &de
     updateSummary();
 }
 
+void DashboardWidget::setOnlineTimeoutMs(qint64 timeoutMs) {
+    onlineTimeoutMs_ = qMax<qint64>(100, timeoutMs);
+    onlineTimeoutTimer_->setInterval(
+        static_cast<int>(qBound(qint64{50}, onlineTimeoutMs_ / 4, qint64{1000})));
+}
+
+void DashboardWidget::syncOnlineDevices(const QStringList &onlineDevices) {
+    bool changed = false;
+    for (auto it = cardsByName_.begin(); it != cardsByName_.end(); ++it) {
+        DeviceCardWidget *card = it.value();
+        const bool shouldBeOnline = onlineDevices.contains(it.key());
+        if (card->isOnline() != shouldBeOnline) {
+            card->setOnline(shouldBeOnline);
+            changed = true;
+        }
+    }
+    if (changed) {
+        updateSummary();
+    }
+}
+
+void DashboardWidget::checkDeviceTimeouts() {
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    bool changed = false;
+    for (auto it = cardsByName_.begin(); it != cardsByName_.end(); ++it) {
+        DeviceCardWidget *card = it.value();
+        if (!card->isOnline()) {
+            continue;
+        }
+        const qint64 lastMs = card->lastOnlineActivityMs();
+        if (lastMs > 0 && (nowMs - lastMs) > onlineTimeoutMs_) {
+            card->setOnline(false);
+            changed = true;
+        }
+    }
+    if (changed) {
+        updateSummary();
+    }
+}
+
 void DashboardWidget::updateTelemetry(const smarthome::net::DeviceTelemetry &telemetry) {
     if (telemetry.deviceName.isEmpty()) {
         return;
@@ -115,7 +161,7 @@ void DashboardWidget::updateTelemetry(const smarthome::net::DeviceTelemetry &tel
 
     const bool existed = cardsByName_.contains(telemetry.deviceName);
     DeviceCardWidget *card = getOrCreateCard(telemetry.deviceName, telemetry.deviceType);
-    card->applyLiveTelemetry(telemetry);
+    card->applyLiveTelemetry(telemetry, onlineTimeoutMs_);
 
     if (!existed) {
         relayoutCards();

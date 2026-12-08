@@ -107,7 +107,7 @@ void DeviceCardWidget::updateFromStatus(const smarthome::net::DeviceStatus &stat
         typeLabel_->setText(formatDeviceTypeTitle(deviceType_));
     }
 
-    setOnlineState(status.isOnline);
+    setOnline(status.isOnline);
     rebuildControlsIfNeeded();
 
     if (status.telemetry.has_value()) {
@@ -124,16 +124,29 @@ void DeviceCardWidget::updateFromStatus(const smarthome::net::DeviceStatus &stat
     }
 }
 
-void DeviceCardWidget::applyLiveTelemetry(const smarthome::net::DeviceTelemetry &telemetry) {
+void DeviceCardWidget::applyLiveTelemetry(const smarthome::net::DeviceTelemetry &telemetry,
+                                            qint64 onlineTimeoutMs) {
     if (!telemetry.deviceType.isEmpty() && telemetry.deviceType != QStringLiteral("Unknown")) {
         deviceType_ = telemetry.deviceType;
         typeLabel_->setText(formatDeviceTypeTitle(deviceType_));
     }
-    setOnlineState(true);
+
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const bool isFresh = (telemetry.timestamp <= 0) || ((nowMs - telemetry.timestamp) <= onlineTimeoutMs);
+    if (isFresh) {
+        lastOnlineActivityMs_ = nowMs;
+        setOnlineState(true);
+    }
+
     rebuildControlsIfNeeded();
     updateTimestampLabel(telemetry);
     rebuildMetrics(telemetry);
     syncControlsFromTelemetry(telemetry);
+}
+
+void DeviceCardWidget::setOnline(bool online) {
+    lastOnlineActivityMs_ = online ? QDateTime::currentMSecsSinceEpoch() : 0;
+    setOnlineState(online);
 }
 
 void DeviceCardWidget::setOnlineState(bool online) {
@@ -220,8 +233,12 @@ void DeviceCardWidget::addPowerButtons() {
 
     connect(onButton_, &QPushButton::clicked, this, [this]() {
         if (deviceType_ == QStringLiteral("Thermostat")) {
+            const QString resumeMode =
+                (lastActiveThermostatMode_.isEmpty() || lastActiveThermostatMode_ == QStringLiteral("OFF"))
+                    ? QStringLiteral("HEAT")
+                    : lastActiveThermostatMode_;
             emit commandRequested(deviceName_, smarthome::net::CommandRequest{
-                QStringLiteral("SET_MODE"), std::nullopt, QStringLiteral("HEAT")});
+                QStringLiteral("SET_MODE"), std::nullopt, resumeMode});
         } else {
             emit commandRequested(deviceName_, smarthome::net::CommandRequest{
                 QStringLiteral("ON"), std::nullopt, std::nullopt});
@@ -322,6 +339,9 @@ void DeviceCardWidget::addThermostatControls() {
         if (updatingControls_ || mode.isEmpty()) {
             return;
         }
+        if (mode != QStringLiteral("OFF")) {
+            lastActiveThermostatMode_ = mode;
+        }
         emit commandRequested(deviceName_, smarthome::net::CommandRequest{
             QStringLiteral("SET_MODE"), std::nullopt, mode});
     });
@@ -366,6 +386,9 @@ void DeviceCardWidget::syncControlsFromTelemetry(const smarthome::net::DeviceTel
 
     if (modeComboBox_ != nullptr && !modeComboBox_->hasFocus()) {
         const QString normalizedMode = telemetry.mode.trimmed().toUpper();
+        if (normalizedMode == QStringLiteral("HEAT") || normalizedMode == QStringLiteral("COOL")) {
+            lastActiveThermostatMode_ = normalizedMode;
+        }
         const int idx = modeComboBox_->findText(normalizedMode);
         if (idx >= 0) {
             modeComboBox_->setCurrentIndex(idx);

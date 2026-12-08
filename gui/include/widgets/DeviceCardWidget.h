@@ -47,7 +47,10 @@ public:
     void setDebounceIntervalMs(int intervalMs);
 
     void updateFromStatus(const smarthome::net::DeviceStatus &status);
-    void applyLiveTelemetry(const smarthome::net::DeviceTelemetry &telemetry);
+    void applyLiveTelemetry(const smarthome::net::DeviceTelemetry &telemetry,
+                            qint64 onlineTimeoutMs = 12000);
+    void setOnline(bool online);
+    qint64 lastOnlineActivityMs() const { return lastOnlineActivityMs_; }
 
 signals:
     void commandRequested(const QString &deviceName, const smarthome::net::CommandRequest &command);
@@ -79,6 +82,8 @@ private:
     bool isOnline_ = false;
     bool updatingControls_ = false;
     int debounceIntervalMs_ = 250;
+    qint64 lastOnlineActivityMs_ = 0;
+    QString lastActiveThermostatMode_ = QStringLiteral("HEAT");
 
     QLabel *nameLabel_;
     QLabel *typeLabel_;
