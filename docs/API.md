@@ -83,7 +83,7 @@
 
 * `valveLevel`, `targetValveLevel`, `currentValveLevel` (`int`) — степень открытия клапана радиатора от `0` до `100` (для `Radiator`, все три поля синхронизированы).
 
-* `mode` (`string`) — режим работы термостата: `"OFF"`, `"COOL"`, `"HEAT"`, `"AUTO"`.
+* `mode` (`string`) — режим работы термостата: `"OFF"`, `"COOL"`, `"HEAT"`.
 
 ### 2.2. Карточка состояния устройства (`DeviceStatusResponse`)
 
@@ -228,11 +228,11 @@
 | `"ON"` | Все устройства | Только `"command"` | Включает устройство | 
 | `"OFF"` | Все устройства | Только `"command"` | Выключает устройство | 
 | `"SET_BRIGHTNESS"` | `Lamp1` | `"command"`, `"value"` (`int`/`float`) | Приводится к `int` (штатный диапазон `0..100`, C++ ядро делает `std::clamp`) | 
-| `"SET_VALVE"` или `"SET_VALVE_LEVEL"` | `Rad1` | `"command"`, `"value"` (`int`/`float`) | Уровень открытия клапана `0..100` | 
-| `"SET_TEMP"` или `"SET_TARGET_TEMP"` | `Therm1` | `"command"`, `"value"` (`float`) | Целевая температура в °C (например, `22.5`) | 
-| `"SET_MODE"` | `Therm1` | `"command"`, `"mode"` (`string`) | Допустимые значения `mode`: `"OFF"`, `"COOL"`, `"HEAT"`, `"AUTO"` | 
-| `"SET_POWER"` | `Plug1` | `"command"`, `"value"` (`float`) | Установка нагрузки в Ваттах | 
-| `"SET_HUMIDITY"` | `Hygro1` | `"command"`, `"value"` (`float`) | Установка влажности в `%` | 
+| `"SET_VALVE_LEVEL"` | `Rad1` | `"command"`, `"value"` (`int`/`float`) | Уровень открытия клапана `0..100` | 
+| `"SET_TEMPERATURE"` | `Therm1` | `"command"`, `"value"` (`float`) | Целевая температура в °C (например, `22.5`) | 
+| `"SET_MODE"` | `Therm1` | `"command"`, `"mode"` (`string`) | Допустимые значения `mode`: `"OFF"`, `"COOL"`, `"HEAT"` | 
+| `"UPDATE_POWER"` | `Plug1` | `"command"`, `"value"` (`float`) | Установка нагрузки в Ваттах | 
+| `"UPDATE_HUMIDITY"` | `Hygro1` | `"command"`, `"value"` (`float`) | Установка влажности в `%` | 
 
 * **Примеры валидных тел запроса:**
 
@@ -242,7 +242,7 @@
 
   * Переключить режим термостата: `{"command": "SET_MODE", "mode": "HEAT"}`
 
-  * Задать целевую температуру термостата: `{"command": "SET_TARGET_TEMP", "value": 23.5}`
+  * Задать целевую температуру термостата: `{"command": "SET_TEMPERATURE", "value": 23.5}`
 
 * **Успешный ответ (`200 OK`, схема `CommandResponse`):**
 
@@ -350,14 +350,14 @@
   "action": {
     "device": "Therm1",
     "command": {
-      "command": "SET_TARGET_TEMP",
+      "command": "SET_TEMPERATURE",
       "value": 23.5
     }
   },
   "endAction": {
     "device": "Therm1",
     "command": {
-      "command": "SET_TARGET_TEMP",
+      "command": "SET_TEMPERATURE",
       "value": 19.0
     }
   }
