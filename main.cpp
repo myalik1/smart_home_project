@@ -1,60 +1,123 @@
-#include <iostream>
-#include <string>
-#include <thread>
-#include <chrono>
-#include "include/SmartLamp.h"
-#include "include/SmartThermostat.h"
-#include "include/SmartPlug.h"
-#include "include/SmartHygrometer.h"
-#include "include/SmartRadiator.h"
-#include "include/MqttMessageSender.h"
 #include "include/DeviceManager.h"
+#include "include/MqttMessageSender.h"
+#include "include/RuleConfigParser.h"
+#include "include/RuleEngine.h"
+#include "include/SQLiteStorage.h"
+
+#include <chrono>
+#include <csignal>
+#include <filesystem>
+#include <iostream>
 #include <memory>
+#include <string>
+#include <system_error>
+#include <thread>
+
+namespace {
+
+volatile std::sig_atomic_t g_stopRequested = 0;
+
+void handleSignal(int /*signal*/) {
+    g_stopRequested = 1;
+}
+
+} // namespace
 
 int main() {
+    std::signal(SIGINT, handleSignal);
+    std::signal(SIGTERM, handleSignal);
+
     const std::string BROKER = "tcp://localhost:1883";
     const std::string CLIENT_ID = "smart_home_app";
+    const std::string DB_PATH = "data/smart_home.db";
+    const std::string RULES_PATH = "data/rules.json";
+    const std::string WILDCARD_TOPIC = "home/#";
+
+    const std::filesystem::path dbParent = std::filesystem::path(DB_PATH).parent_path();
+    if (!dbParent.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(dbParent, ec);
+        if (ec) {
+            std::cerr << "[Hub ERROR] Failed to create database directory '"
+                      << dbParent.string() << "': " << ec.message() << std::endl;
+            return 1;
+        }
+    }
+
+    auto storage = std::make_shared<SQLiteStorage>();
+    if (!storage->open(DB_PATH)) {
+        std::cerr << "[Hub ERROR] Failed to open SQLite database '" << DB_PATH
+                  << "': " << storage->getLastError() << std::endl;
+        return 1;
+    }
 
     MqttMessageSender sender(BROKER, CLIENT_ID);
     DeviceManager manager(&sender);
 
-    auto lamp       = std::make_shared<SmartLamp>("Lamp1",             "LAMP-001",   "Lamp",       "home/lamp1");
-    auto thermostat = std::make_shared<SmartThermostat>("Thermostat1", "THERMO-001", "Thermostat", "home/thermostat1");
-    auto plug       = std::make_shared<SmartPlug>("Plug1",             "PLUG-001",   "Plug",       "home/plug1");
-    auto hygrometer = std::make_shared<SmartHygrometer>("Hygrometer1", "HYGRO-001",  "Hygrometer", "home/hygrometer1");
-    auto radiator   = std::make_shared<SmartRadiator>("Radiator1",     "RAD-001",    "Radiator",   "home/radiator1");
+    if (!manager.attachStorage(storage)) {
+        std::cerr << "[Hub ERROR] Failed to initialize telemetry schema in '"
+                  << DB_PATH << "': " << storage->getLastError() << std::endl;
+        storage->close();
+        return 1;
+    }
 
-    manager.registerDevice(lamp);
-    manager.registerDevice(thermostat);
-    manager.registerDevice(plug);
-    manager.registerDevice(hygrometer);
-    manager.registerDevice(radiator);
+    // Subscribe to all device telemetry topics without instantiating local SmartDevice objects
+    manager.enableWildcardCollection(WILDCARD_TOPIC);
+    manager.registerExternalDevice("Lamp1", "home/lamp1");
+    manager.registerExternalDevice("Plug1", "home/plug1");
+    manager.registerExternalDevice("Rad1", "home/radiator1");
+    manager.registerExternalDevice("Therm1", "home/therm1");
+    manager.registerExternalDevice("Hygro1", "home/hygro1");
 
-    sender.connect();
+    RuleEngine ruleEngine(&manager);
+    ruleEngine.onActionExecuted([](const std::string& timerId, const RuleAction& action) {
+        const std::string target = !action.targetDevice.empty()
+            ? action.targetDevice
+            : action.targetTopic;
+        std::cout << "[RuleEngine] Executed '" << timerId << "' -> "
+                  << target << ": " << action.commandJson << std::endl;
+    });
 
-    std::cout << "\n--- Публикую начальное состояние ---\n";
-    manager.publishAllStates();
+    RuleConfigParser parser;
+    if (std::filesystem::exists(RULES_PATH)) {
+        if (parser.loadFromFile(RULES_PATH, ruleEngine)) {
+            std::cout << "[Hub] Loaded " << parser.getLastLoadedCount()
+                      << " rule(s) from '" << RULES_PATH << "'" << std::endl;
+        } else {
+            std::cerr << "[Hub WARN] Failed to load rules from '" << RULES_PATH
+                      << "': " << parser.getLastError()
+                      << " (continuing with 0 rules)" << std::endl;
+        }
+    } else {
+        std::cout << "[Hub] Rules file '" << RULES_PATH
+                  << "' not found; starting with 0 rules" << std::endl;
+    }
 
-    std::cout << "\nВсе устройства готовы. Примеры команд:\n";
-    std::cout << "  Лампу включить:\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/lamp1/set -m '{\"command\": \"ON\"}'\n";
-    std::cout << "  Яркость 75%:\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/lamp1/set -m '{\"command\": \"SET_BRIGHTNESS\", \"value\": 75}'\n";
-    std::cout << "  Термостат на 25°C в режим HEAT:\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/thermostat1/set -m '{\"command\": \"SET_TEMPERATURE\", \"value\": 25}'\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/thermostat1/set -m '{\"command\": \"SET_MODE\", \"mode\": \"HEAT\"}'\n";
-    std::cout << "  Розетку включить:\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/plug1/set -m '{\"command\": \"ON\"}'\n";
-    std::cout << "  Влажность 65%:\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/hygrometer1/set -m '{\"command\": \"UPDATE_HUMIDITY\", \"value\": 65}'\n";
-    std::cout << "  Радиатор включить + целевая 23°C:\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/radiator1/set -m '{\"command\": \"ON\"}'\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/radiator1/set -m '{\"command\": \"SET_VALVE_LEVEL\", \"value\": 50}'\n";
-    std::cout << "\nCtrl+C для выхода.\n" << std::endl;
+    try {
+        sender.connect();
+    } catch (const std::exception& e) {
+        std::cerr << "[Hub ERROR] MQTT connection failed (" << BROKER
+                  << "): " << e.what() << std::endl;
+        storage->close();
+        return 1;
+    }
 
+    ruleEngine.start(std::chrono::milliseconds(500));
 
-    std::this_thread::sleep_for(std::chrono::hours(24));
+    std::cout << "[SmartHomeApp Hub] Started."
+              << " MQTT=" << BROKER
+              << ", Subscription=" << WILDCARD_TOPIC
+              << ", DB=" << DB_PATH
+              << ", Rules=" << ruleEngine.getTimerCount()
+              << " (Ctrl+C to exit)" << std::endl;
 
+    while (!g_stopRequested) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+
+    std::cout << "\n[SmartHomeApp Hub] Shutting down..." << std::endl;
+    ruleEngine.stop();
     sender.disconnect();
+    storage->close();
     return 0;
 }
