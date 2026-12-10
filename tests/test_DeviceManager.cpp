@@ -326,3 +326,96 @@ TEST_F(DeviceManagerTest, WildcardAndDirectSubscriptionDoesNotDuplicateTelemetry
     auto history = manager->getDeviceHistory("Lamp1");
     EXPECT_EQ(history.size(), 1u);
 }
+
+TEST_F(DeviceManagerTest, RegistersExternalDeviceRoutesCommandsWithoutSetSubscription) {
+    EXPECT_TRUE(manager->registerExternalDevice("ExtLamp", "home/ext_lamp/"));
+    EXPECT_TRUE(manager->hasExternalDevice("ExtLamp"));
+    EXPECT_FALSE(manager->hasDevice("ExtLamp"));
+    EXPECT_EQ(manager->getDeviceCount(), 0u);
+    EXPECT_EQ(manager->getDeviceTopic("ExtLamp"), "home/ext_lamp");
+
+    EXPECT_TRUE(mockClient.isSubscribed("home/ext_lamp"));
+    EXPECT_FALSE(mockClient.isSubscribed("home/ext_lamp/set"));
+
+    EXPECT_TRUE(manager->sendCommand("ExtLamp", R"({"command": "ON"})"));
+    EXPECT_EQ(mockClient.lastTopic, "home/ext_lamp/set");
+    EXPECT_EQ(mockClient.lastMessage, R"({"command": "ON"})");
+}
+
+TEST_F(DeviceManagerTest, ExternalDeviceNormalizesSetSuffixAndUpdatesTopicOnReRegister) {
+    EXPECT_FALSE(manager->registerExternalDevice("", "home/lamp1"));
+    EXPECT_FALSE(manager->registerExternalDevice("ExtRad", ""));
+    EXPECT_FALSE(manager->registerExternalDevice("ExtRad", "/set"));
+
+    EXPECT_TRUE(manager->registerExternalDevice("ExtRad", "home/rad_old/set"));
+    EXPECT_EQ(manager->getDeviceTopic("ExtRad"), "home/rad_old");
+
+    EXPECT_TRUE(manager->registerExternalDevice("ExtRad", "home/radiator1"));
+    EXPECT_EQ(manager->getDeviceTopic("ExtRad"), "home/radiator1");
+    EXPECT_TRUE(mockClient.isSubscribed("home/radiator1"));
+    EXPECT_FALSE(mockClient.isSubscribed("home/radiator1/set"));
+
+    EXPECT_TRUE(manager->sendCommand("ExtRad", R"({"command": "SET_VALVE_LEVEL", "value": 40})"));
+    EXPECT_EQ(mockClient.lastTopic, "home/radiator1/set");
+    EXPECT_EQ(mockClient.lastMessage, R"({"command": "SET_VALVE_LEVEL", "value": 40})");
+}
+
+TEST_F(DeviceManagerTest, ExternalDeviceRespectsLocalDevicePriorityAndPromotion) {
+    ASSERT_TRUE(manager->registerDevice(lamp));
+    EXPECT_FALSE(manager->registerExternalDevice("Lamp1", "home/other_lamp"));
+    EXPECT_FALSE(manager->registerExternalDevice("OtherLamp", "home/lamp1"));
+
+    EXPECT_TRUE(manager->registerExternalDevice("Plug1", "home/plug_external"));
+    EXPECT_TRUE(manager->hasExternalDevice("Plug1"));
+    EXPECT_EQ(manager->getDeviceTopic("Plug1"), "home/plug_external");
+
+    EXPECT_TRUE(manager->registerDevice(plug));
+    EXPECT_TRUE(manager->hasDevice("Plug1"));
+    EXPECT_FALSE(manager->hasExternalDevice("Plug1"));
+    EXPECT_EQ(manager->getDeviceTopic("Plug1"), "home/plug1");
+}
+
+TEST_F(DeviceManagerTest, UnregisterExternalDeviceRemovesRouteAndCachedState) {
+    ASSERT_TRUE(manager->registerExternalDevice("ExtPlug", "home/plug1"));
+    mockClient.simulateIncomingMessage(
+        "home/plug1",
+        R"({"deviceName":"ExtPlug","deviceType":"Plug","isOn":true,"currentPower":120.0})");
+    ASSERT_TRUE(manager->getTelemetry("ExtPlug").has_value());
+
+    EXPECT_TRUE(manager->unregisterExternalDevice("ExtPlug"));
+    EXPECT_FALSE(manager->hasExternalDevice("ExtPlug"));
+    EXPECT_FALSE(manager->unregisterExternalDevice("ExtPlug"));
+    EXPECT_FALSE(manager->getTelemetry("ExtPlug").has_value());
+    EXPECT_FALSE(manager->sendCommand("ExtPlug", R"({"command": "OFF"})"));
+}
+
+TEST_F(DeviceManagerTest, AutoDiscoversAndUpdatesExternalDeviceRouteFromTelemetry) {
+    manager->enableWildcardCollection("home/#");
+
+    mockClient.simulateIncomingMessage(
+        "home/therm1",
+        R"({"deviceName":"Therm1","deviceType":"Thermostat","currentTemperature":21.0,"mode":"HEAT"})");
+
+    EXPECT_TRUE(manager->hasExternalDevice("Therm1"));
+    EXPECT_EQ(manager->getDeviceTopic("Therm1"), "home/therm1");
+    EXPECT_TRUE(manager->sendCommand("Therm1", R"({"command": "SET_TEMPERATURE", "value": 23.0})"));
+    EXPECT_EQ(mockClient.lastTopic, "home/therm1/set");
+
+    mockClient.simulateIncomingMessage(
+        "home/therm1_moved",
+        R"({"deviceName":"Therm1","deviceType":"Thermostat","currentTemperature":21.5,"mode":"HEAT"})");
+
+    EXPECT_EQ(manager->getDeviceTopic("Therm1"), "home/therm1_moved");
+    EXPECT_TRUE(manager->sendCommand("Therm1", R"({"command": "SET_MODE", "mode": "OFF"})"));
+    EXPECT_EQ(mockClient.lastTopic, "home/therm1_moved/set");
+}
+
+TEST_F(DeviceManagerTest, LateClientAttachmentSubscribesExternalStateTopicsOnly) {
+    DeviceManager lateManager(nullptr);
+    EXPECT_TRUE(lateManager.registerExternalDevice("ExtHygro", "home/hygro1"));
+
+    lateManager.setMqttClient(&mockClient);
+
+    EXPECT_TRUE(mockClient.isSubscribed("home/hygro1"));
+    EXPECT_FALSE(mockClient.isSubscribed("home/hygro1/set"));
+}
