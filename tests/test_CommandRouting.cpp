@@ -536,3 +536,86 @@ TEST_F(CommandRoutingTest, ConfigParserToRuleEngineToDeviceRoutingFullPipeline) 
     EXPECT_EQ(mockClient.sentMessages[2].topic, "home/plug1/set");
     EXPECT_EQ(mockClient.sentMessages[2].payload, R"({"command": "OFF"})");
 }
+
+
+// ============================================================================
+// 5. Hub Mode: RuleEngine Routing to External Simulator Devices
+// ============================================================================
+
+TEST(ExternalCommandRoutingTest, RuleEngineRoutesToPreRegisteredExternalDevicesWithoutLocalInstances) {
+    MockMqttClient hubMqtt;
+    DeviceManager hubManager(&hubMqtt);
+    RuleEngine hubRules(&hubManager);
+
+    hubManager.enableWildcardCollection("home/#");
+    ASSERT_TRUE(hubManager.registerExternalDevice("Lamp1", "home/lamp1"));
+    ASSERT_TRUE(hubManager.registerExternalDevice("Rad1", "home/radiator1"));
+
+    // Hub must not subscribe to /set topics of external apps
+    EXPECT_FALSE(hubMqtt.isSubscribed("home/lamp1/set"));
+    EXPECT_FALSE(hubMqtt.isSubscribed("home/radiator1/set"));
+
+    auto t0 = std::chrono::system_clock::now();
+    hubRules.addPointTimer("ext_lamp_on", t0 + std::chrono::seconds(5),
+                           RuleAction("Lamp1", R"({"command": "ON"})"));
+    hubRules.addTimeWindowTimer(
+        "ext_rad_window",
+        t0 + std::chrono::seconds(5),
+        t0 + std::chrono::seconds(15),
+        RuleAction("Rad1", R"({"command": "SET_VALVE_LEVEL", "value": 70})"),
+        RuleAction("Rad1", R"({"command": "OFF"})"));
+
+    hubRules.tick(t0 + std::chrono::seconds(5));
+    ASSERT_EQ(hubMqtt.sentMessages.size(), 2u);
+
+    std::unordered_map<std::string, std::string> sentMap;
+    for (const auto& msg : hubMqtt.sentMessages) {
+        sentMap[msg.topic] = msg.payload;
+    }
+    EXPECT_EQ(sentMap["home/lamp1/set"], R"({"command": "ON"})");
+    EXPECT_EQ(sentMap["home/radiator1/set"], R"({"command": "SET_VALVE_LEVEL", "value": 70})");
+
+    hubRules.tick(t0 + std::chrono::seconds(15));
+    ASSERT_EQ(hubMqtt.sentMessages.size(), 3u);
+    EXPECT_EQ(hubMqtt.sentMessages[2].topic, "home/radiator1/set");
+    EXPECT_EQ(hubMqtt.sentMessages[2].payload, R"({"command": "OFF"})");
+}
+
+TEST(ExternalCommandRoutingTest, RuleEngineRoutesToAutoDiscoveredExternalDevicesFromConfig) {
+    MockMqttClient hubMqtt;
+    DeviceManager hubManager(&hubMqtt);
+    RuleEngine hubRules(&hubManager);
+
+    hubManager.enableWildcardCollection("home/#");
+
+    // External thermostat app publishes its telemetry first
+    hubMqtt.simulateIncomingMessage(
+        "home/therm1",
+        R"({"deviceName":"Therm1","deviceType":"Thermostat","currentTemperature":19.0,"mode":"OFF"})");
+
+    const std::string rulesJson = R"({
+        "rules": [
+            {
+                "id": "heat_on_discovered_therm",
+                "type": "periodic",
+                "intervalMs": 100,
+                "maxTicks": 1,
+                "action": {
+                    "device": "Therm1",
+                    "command": {"command": "SET_MODE", "mode": "HEAT"}
+                }
+            }
+        ]
+    })";
+
+    RuleConfigParser parser;
+    ASSERT_TRUE(parser.loadFromString(rulesJson, hubRules)) << parser.getLastError();
+
+    auto t0 = std::chrono::system_clock::now();
+    hubRules.tick(t0);
+    hubRules.tick(t0 + std::chrono::milliseconds(100));
+
+    ASSERT_EQ(hubMqtt.sentMessages.size(), 1u);
+    EXPECT_EQ(hubMqtt.sentMessages[0].topic, "home/therm1/set");
+    EXPECT_EQ(json::parse(hubMqtt.sentMessages[0].payload)["mode"], "HEAT");
+}

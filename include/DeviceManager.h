@@ -28,6 +28,13 @@ public:
     bool registerDevice(std::shared_ptr<SmartDevice> device);
     bool unregisterDevice(const std::string& deviceName);
 
+    // External simulator routing (no local SmartDevice instance, no /set subscription)
+    bool registerExternalDevice(const std::string& deviceName, const std::string& baseTopic);
+    bool unregisterExternalDevice(const std::string& deviceName);
+    bool hasExternalDevice(const std::string& deviceName) const;
+    std::unordered_map<std::string, std::string> getExternalDevices() const;
+    std::string getDeviceTopic(const std::string& deviceName) const;
+
     bool hasDevice(const std::string& deviceName) const;
     std::shared_ptr<SmartDevice> getDevice(const std::string& deviceName) const;
     std::shared_ptr<SmartDevice> getDeviceByTopic(const std::string& topic) const;
@@ -71,6 +78,7 @@ private:
     mutable std::mutex mutex_;
 
     std::unordered_map<std::string, std::shared_ptr<SmartDevice>> devices_;
+    std::unordered_map<std::string, std::string> externalDeviceTopics_;
     std::unordered_map<std::string, std::shared_ptr<SmartDevice>> commandTopicMap_;
     std::unordered_map<std::string, std::string> stateTopicToNameMap_;
     std::unordered_map<std::string, std::string> latestStates_;
@@ -93,5 +101,7 @@ private:
     std::unordered_map<std::string, LastStateMsgRecord> lastProcessedStateMap_;
 
     void setupDeviceSubscriptions(const std::shared_ptr<SmartDevice>& device);
+    void setupExternalDeviceSubscription(const std::string& baseTopic);
+    static std::string normalizeBaseTopic(const std::string& topic);
     bool parseTelemetry(const std::string& payload, DeviceTelemetry& outTelemetry) const;
 };
