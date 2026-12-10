@@ -144,9 +144,13 @@ bool RuleConfigParser::loadFromString(const std::string& jsonContent, RuleEngine
                 }
             }
             else if (type == "time_window" || type == "interval_window") {
+                const bool hasStartAction = item.contains("startAction") && !item["startAction"].is_null();
+                const bool hasFallbackAction = item.contains("action") && !item["action"].is_null();
+                const bool hasEndAction = item.contains("endAction") && !item["endAction"].is_null();
+
                 if (!item.contains("startTime") || !item["startTime"].is_string() ||
                     !item.contains("endTime") || !item["endTime"].is_string() ||
-                    !item.contains("startAction") || !item.contains("endAction")) {
+                    (!hasStartAction && !hasFallbackAction) || !hasEndAction) {
                     continue;
                 }
 
@@ -158,8 +162,9 @@ bool RuleConfigParser::loadFromString(const std::string& jsonContent, RuleEngine
                     continue;
                 }
 
+                const json& startActionJson = hasStartAction ? item["startAction"] : item["action"];
                 RuleAction startAct, endAct;
-                if (!parseAction(item["startAction"], startAct) || !parseAction(item["endAction"], endAct)) {
+                if (!parseAction(startActionJson, startAct) || !parseAction(item["endAction"], endAct)) {
                     continue;
                 }
 
@@ -192,11 +197,14 @@ bool RuleConfigParser::loadFromString(const std::string& jsonContent, RuleEngine
                     continue;
                 }
 
-                int intervalMs = 1000;
+                int64_t intervalMs = 1000;
                 if (item.contains("intervalMs") && item["intervalMs"].is_number()) {
-                    intervalMs = item["intervalMs"].get<int>();
+                    intervalMs = item["intervalMs"].get<int64_t>();
                 } else if (item.contains("intervalSeconds") && item["intervalSeconds"].is_number()) {
-                    intervalMs = item["intervalSeconds"].get<int>() * 1000;
+                    intervalMs = item["intervalSeconds"].get<int64_t>() * 1000LL;
+                }
+                if (intervalMs <= 0) {
+                    continue;
                 }
 
                 size_t maxTicks = 0;
