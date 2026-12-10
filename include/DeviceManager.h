@@ -82,6 +82,7 @@ private:
     std::unordered_map<std::string, std::shared_ptr<SmartDevice>> commandTopicMap_;
     std::unordered_map<std::string, std::string> stateTopicToNameMap_;
     std::unordered_map<std::string, std::string> latestStates_;
+    std::unordered_map<std::string, std::string> lastSavedPayloadByDevice_;
 
     std::unordered_map<std::string, DeviceTelemetry> latestTelemetry_;
     std::unordered_map<std::string, std::chrono::system_clock::time_point> lastSeenTime_;

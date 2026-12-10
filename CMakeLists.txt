@@ -23,6 +23,7 @@ include_directories(include)
 
 set(CORE_SOURCES
     src/SmartDevice.cpp src/MqttMessageSender.cpp
+    src/DeviceHeartbeat.cpp
     src/SmartThermostat.cpp src/ThermostatEmulator.cpp
     src/SmartRadiator.cpp src/RadiatorEmulator.cpp
     src/SmartPlug.cpp src/PlugEmulator.cpp
@@ -73,7 +74,7 @@ target_link_libraries(app_lamp PRIVATE paho-mqttpp3 paho-mqtt3as Threads::Thread
 # Временный тест MQTT (можно удалить позже)
 add_executable(mqtt_test mqtt_test.cpp)
 target_link_libraries(mqtt_test PRIVATE paho-mqttpp3 paho-mqtt3as)
-    
+
 enable_testing()
 
 include(FetchContent)
@@ -103,6 +104,7 @@ add_executable(smart_home_tests
     tests/test_RuleConfigParser.cpp
     tests/test_TimerCoverage.cpp
     tests/test_CommandRouting.cpp
+    tests/test_DeviceHeartbeat.cpp
     src/SmartLamp.cpp
     src/SmartThermostat.cpp
     src/SmartPlug.cpp
@@ -120,6 +122,7 @@ add_executable(smart_home_tests
     src/IntervalTimer.cpp
     src/RuleEngine.cpp
     src/RuleConfigParser.cpp
+    src/DeviceHeartbeat.cpp
 )
 
 target_link_libraries(smart_home_tests gtest_main SQLite::SQLite3 Threads::Threads)
