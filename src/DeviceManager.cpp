@@ -94,6 +94,7 @@ bool DeviceManager::unregisterDevice(const std::string& deviceName) {
     latestStates_.erase(deviceName);
     latestTelemetry_.erase(deviceName);
     lastSeenTime_.erase(deviceName);
+    lastSavedPayloadByDevice_.erase(deviceName);
     devices_.erase(it);
 
     return true;
@@ -157,6 +158,7 @@ bool DeviceManager::unregisterExternalDevice(const std::string& deviceName) {
     latestStates_.erase(deviceName);
     latestTelemetry_.erase(deviceName);
     lastSeenTime_.erase(deviceName);
+    lastSavedPayloadByDevice_.erase(deviceName);
     externalDeviceTopics_.erase(it);
 
     return true;
@@ -391,6 +393,7 @@ bool DeviceManager::attachStorage(std::shared_ptr<IStorage> storage) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         historyManager_ = historyMgr;
+        lastSavedPayloadByDevice_.clear();
     }
     return true;
 }
@@ -530,6 +533,7 @@ void DeviceManager::handleIncomingMessage(const std::string& topic, const std::s
     std::string matchedDeviceName;
     DeviceTelemetry parsedTelemetry;
     bool hasValidTelemetry = false;
+    bool shouldSaveToHistory = false;
 
     std::vector<StateListener> stateListenersCopy;
     std::vector<TelemetryListener> telemetryListenersCopy;
@@ -575,6 +579,13 @@ void DeviceManager::handleIncomingMessage(const std::string& topic, const std::s
                     lastSeenTime_[devName] = parsedTelemetry.timestamp;
                     matchedDeviceName = devName;
 
+                    if (historyManager_) {
+                        auto itSaved = lastSavedPayloadByDevice_.find(devName);
+                        if (itSaved == lastSavedPayloadByDevice_.end() || itSaved->second != payload) {
+                            shouldSaveToHistory = true;
+                        }
+                    }
+
                     // Auto-discover or update external device route if not a local device
                     if (devices_.find(devName) == devices_.end()) {
                         const std::string normalizedTopic = normalizeBaseTopic(topic);
@@ -613,8 +624,11 @@ void DeviceManager::handleIncomingMessage(const std::string& topic, const std::s
         }
 
         if (hasValidTelemetry) {
-            if (historyMgrCopy) {
-                historyMgrCopy->saveTelemetry(parsedTelemetry);
+            if (historyMgrCopy && shouldSaveToHistory) {
+                if (historyMgrCopy->saveTelemetry(parsedTelemetry)) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    lastSavedPayloadByDevice_[matchedDeviceName] = payload;
+                }
             }
 
             for (const auto& listener : telemetryListenersCopy) {

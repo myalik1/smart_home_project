@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <thread>
 
 #include "../include/DeviceManager.h"
 #include "../include/SmartLamp.h"
@@ -418,4 +419,60 @@ TEST_F(DeviceManagerTest, LateClientAttachmentSubscribesExternalStateTopicsOnly)
 
     EXPECT_TRUE(mockClient.isSubscribed("home/hygro1"));
     EXPECT_FALSE(mockClient.isSubscribed("home/hygro1/set"));
+}
+
+TEST_F(DeviceManagerTest, UnchangedHeartbeatRefreshesLastSeenWithoutDuplicatingHistory) {
+    auto storage = std::make_shared<SQLiteStorage>();
+    ASSERT_TRUE(storage->open(":memory:"));
+    ASSERT_TRUE(manager->attachStorage(storage));
+    manager->enableWildcardCollection("home/#");
+
+    const std::string steadyState =
+        R"({"deviceName":"Lamp1","deviceType":"Lamp","isOn":false,"brightness":100})";
+    const std::string changedState =
+        R"({"deviceName":"Lamp1","deviceType":"Lamp","isOn":true,"brightness":60})";
+
+    // 1. First telemetry packet -> saved to SQLite
+    mockClient.simulateIncomingMessage("home/lamp1", steadyState);
+    ASSERT_EQ(manager->getDeviceHistory("Lamp1").size(), 1u);
+    const auto firstSeen = manager->getLastSeenTime("Lamp1");
+
+    // Wait past the 100ms deduplication window and send identical heartbeat
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    mockClient.simulateIncomingMessage("home/lamp1", steadyState);
+
+    EXPECT_TRUE(manager->isSimulatorActive("Lamp1", 5));
+    EXPECT_GT(manager->getLastSeenTime("Lamp1"), firstSeen);
+    // Unchanged state must NOT create a duplicate row in SQLite
+    EXPECT_EQ(manager->getDeviceHistory("Lamp1").size(), 1u);
+
+    // 2. Changed state -> immediately persisted to SQLite
+    mockClient.simulateIncomingMessage("home/lamp1", changedState);
+    EXPECT_EQ(manager->getDeviceHistory("Lamp1").size(), 2u);
+
+    // 3. Returning to the previous state later -> persisted again because state changed
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    mockClient.simulateIncomingMessage("home/lamp1", steadyState);
+    EXPECT_EQ(manager->getDeviceHistory("Lamp1").size(), 3u);
+}
+
+TEST_F(DeviceManagerTest, AttachingNewStorageResetsSavedPayloadDeduplication) {
+    auto storage1 = std::make_shared<SQLiteStorage>();
+    ASSERT_TRUE(storage1->open(":memory:"));
+    ASSERT_TRUE(manager->attachStorage(storage1));
+    manager->enableWildcardCollection("home/#");
+
+    const std::string payload =
+        R"({"deviceName":"Lamp1","deviceType":"Lamp","isOn":true,"brightness":80})";
+
+    mockClient.simulateIncomingMessage("home/lamp1", payload);
+    EXPECT_EQ(manager->getDeviceHistory("Lamp1").size(), 1u);
+
+    auto storage2 = std::make_shared<SQLiteStorage>();
+    ASSERT_TRUE(storage2->open(":memory:"));
+    ASSERT_TRUE(manager->attachStorage(storage2));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    mockClient.simulateIncomingMessage("home/lamp1", payload);
+    EXPECT_EQ(manager->getDeviceHistory("Lamp1").size(), 1u);
 }

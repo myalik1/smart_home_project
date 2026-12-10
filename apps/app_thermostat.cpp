@@ -1,6 +1,8 @@
 #include "../include/SmartThermostat.h"
 #include "../include/ThermostatEmulator.h"
+#include "../include/DeviceHeartbeat.h"
 #include "../include/MqttMessageSender.h"
+#include <chrono>
 #include <iostream>
 
 int main() {
@@ -24,10 +26,14 @@ int main() {
 
     thermostat.publishState();
 
+    DeviceHeartbeat heartbeat(&thermostat, std::chrono::seconds(5));
+    heartbeat.start();
+
     std::cout << "[Thermostat Micro-app] is running.\n";
     std::cout << "Press Enter to stop and exit...\n";
     std::cin.get();
 
+    heartbeat.stop();
     thermoEmu.stop();
     sender.disconnect();
     return 0;
