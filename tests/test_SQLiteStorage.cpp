@@ -1,21 +1,30 @@
 #include "../include/SQLiteStorage.h"
 
 #include <gtest/gtest.h>
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <thread>
 
 class SQLiteStorageTest : public ::testing::Test {
 protected:
     const std::string TEST_DB = "test_storage.db";
     SQLiteStorage storage;
 
+    static void removeDbFiles(const std::string& dbPath) {
+        std::remove(dbPath.c_str());
+        std::remove((dbPath + "-wal").c_str());
+        std::remove((dbPath + "-shm").c_str());
+    }
+
     void SetUp() override {
-        std::remove(TEST_DB.c_str());
+        removeDbFiles(TEST_DB);
         ASSERT_TRUE(storage.open(TEST_DB));
     }
 
     void TearDown() override {
         storage.close();
-        std::remove(TEST_DB.c_str());
+        removeDbFiles(TEST_DB);
     }
 };
 
@@ -27,8 +36,9 @@ TEST_F(SQLiteStorageTest, OpenAndClose) {
 
 TEST_F(SQLiteStorageTest, OpenInvalidPath) {
     SQLiteStorage bad;
-    EXPECT_FALSE(bad.open("/nonexistent/dir/test.db"));
+    EXPECT_FALSE(bad.open(TEST_DB + "/nested/test.db"));
     EXPECT_FALSE(bad.isOpen());
+    EXPECT_FALSE(bad.getLastError().empty());
 }
 
 TEST_F(SQLiteStorageTest, CreateTableAndInsert) {
@@ -135,4 +145,75 @@ TEST_F(SQLiteStorageTest, ExecuteWithoutOpen) {
 TEST_F(SQLiteStorageTest, InvalidSQL) {
     EXPECT_FALSE(storage.execute("INVALID SQL;"));
     EXPECT_FALSE(storage.getLastError().empty());
+}
+
+TEST_F(SQLiteStorageTest, AutoCreatesMissingParentDirectories) {
+    const std::filesystem::path tempRoot = "tmp_sqlite_auto_dir";
+    const std::filesystem::path dbPath = tempRoot / "nested" / "smart_home.db";
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    ASSERT_FALSE(std::filesystem::exists(tempRoot));
+
+    SQLiteStorage autoStorage;
+    ASSERT_TRUE(autoStorage.open(dbPath.string()));
+    EXPECT_TRUE(autoStorage.isOpen());
+    EXPECT_TRUE(std::filesystem::exists(dbPath));
+
+    EXPECT_TRUE(autoStorage.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);"));
+    EXPECT_TRUE(autoStorage.execute("INSERT INTO items (name) VALUES (?);", {"Lamp1"}));
+    auto rows = autoStorage.query("SELECT name FROM items;");
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0]["name"], "Lamp1");
+
+    autoStorage.close();
+    std::filesystem::remove_all(tempRoot, ec);
+}
+
+TEST_F(SQLiteStorageTest, InMemoryDatabaseSetsBusyTimeout) {
+    SQLiteStorage memStorage;
+    ASSERT_TRUE(memStorage.open(":memory:"));
+    EXPECT_TRUE(memStorage.isOpen());
+
+    auto rows = memStorage.query("PRAGMA busy_timeout;");
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0]["timeout"], "5000");
+}
+
+TEST_F(SQLiteStorageTest, SetsBusyTimeoutAndWalMode) {
+    auto timeoutRows = storage.query("PRAGMA busy_timeout;");
+    ASSERT_EQ(timeoutRows.size(), 1u);
+    EXPECT_EQ(timeoutRows[0]["timeout"], "5000");
+
+    auto walRows = storage.query("PRAGMA journal_mode;");
+    ASSERT_EQ(walRows.size(), 1u);
+    EXPECT_EQ(walRows[0]["journal_mode"], "wal");
+}
+
+TEST_F(SQLiteStorageTest, ConcurrentWriteWaitsWithBusyTimeout) {
+    ASSERT_TRUE(storage.execute("CREATE TABLE concurrent_t (id INTEGER PRIMARY KEY AUTOINCREMENT, val TEXT);"));
+
+    SQLiteStorage writer2;
+    ASSERT_TRUE(writer2.open(TEST_DB));
+
+    ASSERT_TRUE(storage.execute("BEGIN IMMEDIATE;"));
+
+    bool writer2Success = false;
+    std::string writer2Error;
+    std::thread worker([&]() {
+        writer2Success = writer2.execute("INSERT INTO concurrent_t (val) VALUES (?);", {"from_writer2"});
+        if (!writer2Success) {
+            writer2Error = writer2.getLastError();
+        }
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    ASSERT_TRUE(storage.commitTransaction());
+
+    worker.join();
+    writer2.close();
+
+    EXPECT_TRUE(writer2Success) << writer2Error;
+    auto rows = storage.query("SELECT val FROM concurrent_t;");
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0]["val"], "from_writer2");
 }

@@ -1,5 +1,7 @@
 #include "../include/SQLiteStorage.h"
+#include <filesystem>
 #include <stdexcept>
+#include <system_error>
 
 SQLiteStorage::SQLiteStorage() : db_(nullptr) {}
 
@@ -31,6 +33,22 @@ bool SQLiteStorage::open(const std::string& connectionString) {
         close();
     }
 
+    const bool isFileBacked = !connectionString.empty() &&
+                              connectionString != ":memory:" &&
+                              connectionString.rfind("file:", 0) != 0;
+    if (isFileBacked) {
+        const std::filesystem::path parentDir = std::filesystem::path(connectionString).parent_path();
+        if (!parentDir.empty()) {
+            std::error_code ec;
+            std::filesystem::create_directories(parentDir, ec);
+            if (ec) {
+                lastError_ = "open: failed to create parent directory '" + parentDir.string() +
+                             "': " + ec.message();
+                return false;
+            }
+        }
+    }
+
     int rc = sqlite3_open(connectionString.c_str(), &db_);
     if (rc != SQLITE_OK) {
         setLastError("open");
@@ -39,6 +57,7 @@ bool SQLiteStorage::open(const std::string& connectionString) {
         return false;
     }
 
+    execute("PRAGMA busy_timeout=5000;");
     execute("PRAGMA journal_mode=WAL;");
     execute("PRAGMA foreign_keys=ON;");
 
