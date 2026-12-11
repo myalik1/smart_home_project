@@ -49,10 +49,10 @@ SeriesSpec chartSpecForType(const QString &deviceType) {
                 true};
     }
     if (deviceType == QStringLiteral("Hygrometer")) {
-        return {QStringLiteral("Влажность (%) / Температура (°C)"),
+        return {QStringLiteral("Влажность (%)"),
                 QStringLiteral("Влажность (%)"),
-                QStringLiteral("Температура (°C)"),
-                true};
+                {},
+                false};
     }
     if (deviceType == QStringLiteral("Plug")) {
         return {QStringLiteral("Мощность (Вт)"),
@@ -61,10 +61,10 @@ SeriesSpec chartSpecForType(const QString &deviceType) {
                 false};
     }
     if (deviceType == QStringLiteral("Radiator")) {
-        return {QStringLiteral("Клапан (%) / Температура (°C)"),
+        return {QStringLiteral("Клапан (%)"),
                 QStringLiteral("Уровень клапана (%)"),
-                QStringLiteral("Температура (°C)"),
-                true};
+                {},
+                false};
     }
     if (deviceType == QStringLiteral("Lamp")) {
         return {QStringLiteral("Яркость (%)"),
@@ -97,9 +97,6 @@ double extractPrimaryMetric(const QString &deviceType, const smarthome::net::Dev
 double extractSecondaryMetric(const QString &deviceType, const smarthome::net::DeviceTelemetry &t) {
     if (deviceType == QStringLiteral("Thermostat")) {
         return t.targetTemperature;
-    }
-    if (deviceType == QStringLiteral("Hygrometer") || deviceType == QStringLiteral("Radiator")) {
-        return t.currentTemperature;
     }
     return 0.0;
 }
@@ -589,17 +586,13 @@ QString AnalyticsWidget::formatMetricsSummary(const smarthome::net::DeviceTeleme
             .arg(item.mode);
     }
     if (item.deviceType == QStringLiteral("Hygrometer")) {
-        return QStringLiteral("Влажность %1 % | %2 °C")
-            .arg(item.currentHumidity, 0, 'f', 1)
-            .arg(item.currentTemperature, 0, 'f', 1);
+        return QStringLiteral("Влажность %1 %").arg(item.currentHumidity, 0, 'f', 1);
     }
     if (item.deviceType == QStringLiteral("Plug")) {
         return QStringLiteral("Мощность %1 Вт").arg(item.currentPower, 0, 'f', 1);
     }
     if (item.deviceType == QStringLiteral("Radiator")) {
-        return QStringLiteral("Клапан %1 % | %2 °C")
-            .arg(item.currentValveLevel)
-            .arg(item.currentTemperature, 0, 'f', 1);
+        return QStringLiteral("Клапан %1 %").arg(item.currentValveLevel);
     }
     if (item.deviceType == QStringLiteral("Lamp")) {
         return QStringLiteral("Яркость %1 %").arg(item.brightness);

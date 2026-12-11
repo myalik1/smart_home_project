@@ -454,7 +454,6 @@ QVector<QPair<QString, QString>> DeviceCardWidget::extractProfileMetrics(
         return {
             {QStringLiteral("Состояние"), powerState},
             {QStringLiteral("Клапан"), QStringLiteral("%1 %").arg(telemetry.currentValveLevel)},
-            {QStringLiteral("Температура"), QStringLiteral("%1 °C").arg(telemetry.currentTemperature, 0, 'f', 1)},
         };
     }
     if (deviceType == QStringLiteral("Thermostat")) {
@@ -467,7 +466,6 @@ QVector<QPair<QString, QString>> DeviceCardWidget::extractProfileMetrics(
     if (deviceType == QStringLiteral("Hygrometer")) {
         return {
             {QStringLiteral("Влажность"), QStringLiteral("%1 %").arg(telemetry.currentHumidity, 0, 'f', 1)},
-            {QStringLiteral("Температура"), QStringLiteral("%1 °C").arg(telemetry.currentTemperature, 0, 'f', 1)},
         };
     }
 
