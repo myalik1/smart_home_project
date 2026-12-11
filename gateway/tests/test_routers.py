@@ -91,3 +91,54 @@ def test_rules_crud_endpoints(client: TestClient) -> None:
 
     # Повторное удаление несуществующего правила -> 404 Not Found
     assert client.delete("/api/v1/rules/items/night_off").status_code == 404
+
+
+def test_rules_schema_validation_on_post_endpoint(client: TestClient) -> None:
+    # Неполный time_window (без endAction) -> 422
+    bad_window_no_end = {
+        "id": "bad_win_end",
+        "type": "time_window",
+        "startTime": "08:00:00",
+        "endTime": "10:00:00",
+        "startAction": {"device": "Lamp1", "command": {"command": "ON"}},
+    }
+    assert client.post("/api/v1/rules/items", json=bad_window_no_end).status_code == 422
+
+    # Неполный time_window (без startAction) -> 422
+    bad_window_no_start = {
+        "id": "bad_win_start",
+        "type": "time_window",
+        "startTime": "08:00:00",
+        "endTime": "10:00:00",
+        "endAction": {"device": "Lamp1", "command": {"command": "OFF"}},
+    }
+    assert client.post("/api/v1/rules/items", json=bad_window_no_start).status_code == 422
+
+    # Неполный periodic (без intervalMs / intervalSeconds) -> 422
+    bad_periodic = {
+        "id": "bad_periodic",
+        "type": "periodic",
+        "action": {"device": "Lamp1", "command": {"command": "ON"}},
+    }
+    assert client.post("/api/v1/rules/items", json=bad_periodic).status_code == 422
+
+    # Валидные time_window и periodic -> 201 Created
+    valid_window = {
+        "id": "good_window",
+        "type": "time_window",
+        "startTime": "08:00:00",
+        "endTime": "10:00:00",
+        "repeatDaily": True,
+        "startAction": {"device": "Lamp1", "command": {"command": "ON"}},
+        "endAction": {"device": "Lamp1", "command": {"command": "OFF"}},
+    }
+    assert client.post("/api/v1/rules/items", json=valid_window).status_code == 201
+
+    valid_periodic = {
+        "id": "good_periodic",
+        "type": "periodic",
+        "intervalSeconds": 30,
+        "maxTicks": 5,
+        "action": {"device": "Lamp1", "command": {"command": "ON"}},
+    }
+    assert client.post("/api/v1/rules/items", json=valid_periodic).status_code == 201
