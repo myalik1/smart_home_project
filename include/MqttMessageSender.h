@@ -1,39 +1,70 @@
 #pragma once
+
 #include "IMqttClient.h"
+
 #include <mqtt/async_client.h>
-#include <memory>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
-#include <map>
-#include <string>
 #include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 class MqttMessageSender : public IMqttClient, public virtual mqtt::callback {
 public:
-    MqttMessageSender(const std::string& brokerAddress,
-                      const std::string& clientId);
+    using MessageCallback = std::function<void(const std::string& topic, const std::string& payload)>;
 
+    MqttMessageSender(const std::string& serverAddress, const std::string& clientId);
     ~MqttMessageSender() override;
 
-    void sendMessage(const std::string& topic, const std::string& message) override;
+    MqttMessageSender(const MqttMessageSender&) = delete;
+    MqttMessageSender& operator=(const MqttMessageSender&) = delete;
 
     void connect();
     void disconnect();
+    void cancelConnect();
+    bool isConnected() const;
 
-    void subscribe(const std::string& topic,
-                   MqttMessageCallback callback) override;
+    // maxAttempts == 0 means unlimited retries (default, suitable for Docker startup)
+    void setRetryPolicy(int maxAttempts,
+                        std::chrono::milliseconds initialDelay = std::chrono::seconds(1),
+                        std::chrono::milliseconds maxDelay = std::chrono::seconds(5));
 
+    void sendMessage(const std::string& topic, const std::string& message) override;
+    void subscribe(const std::string& topic, MessageCallback callback) override;
+
+    bool hasSubscription(const std::string& topic) const;
+    std::vector<std::string> getSubscribedTopics() const;
+
+    static bool topicMatchesFilter(const std::string& filter, const std::string& topic);
+
+protected:
     void connected(const std::string& cause) override;
     void connection_lost(const std::string& cause) override;
     void message_arrived(mqtt::const_message_ptr msg) override;
-
-    static bool topicMatches(const std::string& pattern, const std::string& topic);
+    void delivery_complete(mqtt::delivery_token_ptr token) override;
 
 private:
-    std::unique_ptr<mqtt::async_client> client;
-    std::string clientId;
-    bool isConnected = false;
+    void resubscribeAllAsync();
 
-    mutable std::mutex subscribersMutex;
-    std::map<std::string,
-             std::function<void(const std::string&, const std::string&)>> subscribers;
+    std::string serverAddress_;
+    std::string clientId_;
+
+    std::atomic<bool> isConnected_{false};
+    std::atomic<bool> stopRequested_{false};
+
+    mutable std::mutex retryMutex_;
+    std::condition_variable retryCv_;
+    int maxConnectAttempts_{0};
+    std::chrono::milliseconds initialRetryDelay_{std::chrono::seconds(1)};
+    std::chrono::milliseconds maxRetryDelay_{std::chrono::seconds(5)};
+
+    mutable std::mutex subscribersMutex_;
+    std::unordered_map<std::string, MessageCallback> subscribers_;
+
+    // Declared last so Paho client tears down before mutexes and subscriber map
+    mqtt::async_client client_;
 };

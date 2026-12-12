@@ -1,177 +1,275 @@
 #include "../include/MqttMessageSender.h"
-#include <iostream>
-#include <vector>
 
-MqttMessageSender::MqttMessageSender(const std::string& brokerAddress,
-                                     const std::string& clientId_)
-    : clientId(clientId_)
-{
-    client = std::make_unique<mqtt::async_client>(brokerAddress, clientId);
-    client->set_callback(*this);
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+#include <utility>
+
+namespace {
+
+std::vector<std::string> splitTopicLevels(const std::string& topic) {
+    std::vector<std::string> levels;
+    size_t start = 0;
+    while (true) {
+        const size_t pos = topic.find('/', start);
+        if (pos == std::string::npos) {
+            levels.push_back(topic.substr(start));
+            break;
+        }
+        levels.push_back(topic.substr(start, pos - start));
+        start = pos + 1;
+    }
+    return levels;
+}
+
+} // namespace
+
+MqttMessageSender::MqttMessageSender(const std::string& serverAddress, const std::string& clientId)
+    : serverAddress_(serverAddress)
+    , clientId_(clientId)
+    , client_(serverAddress, clientId) {
+    client_.set_callback(*this);
 }
 
 MqttMessageSender::~MqttMessageSender() {
-    try {
-        if (client && client->is_connected()) {
-            client->disconnect()->wait();
-        }
-    } catch (...) {
+    disconnect();
+}
+
+void MqttMessageSender::setRetryPolicy(int maxAttempts,
+                                       std::chrono::milliseconds initialDelay,
+                                       std::chrono::milliseconds maxDelay) {
+    std::lock_guard<std::mutex> lock(retryMutex_);
+    maxConnectAttempts_ = std::max(0, maxAttempts);
+    initialRetryDelay_ = initialDelay > std::chrono::milliseconds::zero()
+        ? initialDelay
+        : std::chrono::milliseconds(100);
+    maxRetryDelay_ = std::max(initialRetryDelay_, maxDelay);
+}
+
+void MqttMessageSender::cancelConnect() {
+    {
+        std::lock_guard<std::mutex> lock(retryMutex_);
+        stopRequested_.store(true);
     }
+    retryCv_.notify_all();
 }
 
 void MqttMessageSender::connect() {
-    auto options = mqtt::connect_options_builder()
-        .automatic_reconnect(true)
-        .clean_session(true)
-        .finalize();
+    {
+        std::lock_guard<std::mutex> lock(retryMutex_);
+        stopRequested_.store(false);
+    }
 
-    try {
-        std::cout << "[MQTT] Подключение к брокеру... (clientId=" << clientId << ")" << std::endl;
-        client->connect(options)->wait();
-        isConnected = true;
-    } catch (const mqtt::exception& e) {
-        std::cerr << "[MQTT ERROR] Не удалось подключиться: " << e.what() << std::endl;
-        isConnected = false;
-        throw;
+    mqtt::connect_options connOpts;
+    connOpts.set_clean_session(true);
+    connOpts.set_keep_alive_interval(20);
+    connOpts.set_connect_timeout(std::chrono::seconds(5));
+    connOpts.set_automatic_reconnect(1, 5);
+
+    int maxAttempts = 0;
+    std::chrono::milliseconds currentDelay{std::chrono::seconds(1)};
+    std::chrono::milliseconds maxDelay{std::chrono::seconds(5)};
+    {
+        std::lock_guard<std::mutex> lock(retryMutex_);
+        maxAttempts = maxConnectAttempts_;
+        currentDelay = initialRetryDelay_;
+        maxDelay = maxRetryDelay_;
+    }
+
+    int attempt = 0;
+    while (!stopRequested_.load()) {
+        ++attempt;
+        try {
+            std::cout << "[MQTT] Connecting '" << clientId_ << "' to " << serverAddress_
+                      << " (attempt " << attempt << ")..." << std::endl;
+            client_.connect(connOpts)->wait();
+            isConnected_.store(true);
+            std::cout << "[MQTT] Connected '" << clientId_ << "' to " << serverAddress_ << std::endl;
+            return;
+        } catch (const mqtt::exception& e) {
+            isConnected_.store(false);
+            std::cerr << "[MQTT WARN] Connection failed for '" << clientId_ << "' ("
+                      << serverAddress_ << ", attempt " << attempt << "): " << e.what() << std::endl;
+
+            if (maxAttempts > 0 && attempt >= maxAttempts) {
+                throw;
+            }
+
+            std::cerr << "[MQTT] Retrying in " << currentDelay.count() << " ms..." << std::endl;
+            std::unique_lock<std::mutex> lock(retryMutex_);
+            if (retryCv_.wait_for(lock, currentDelay, [this]() { return stopRequested_.load(); })) {
+                return;
+            }
+            currentDelay = std::min(currentDelay * 2, maxDelay);
+        }
     }
 }
 
 void MqttMessageSender::disconnect() {
+    cancelConnect();
+
     try {
-        if (client && client->is_connected()) {
-            client->disconnect()->wait();
+        if (client_.is_connected()) {
+            client_.disconnect()->wait();
         }
-        isConnected = false;
     } catch (const mqtt::exception& e) {
-        std::cerr << "[MQTT ERROR] Ошибка при отключении: " << e.what() << std::endl;
+        std::cerr << "[MQTT WARN] Error during disconnect for '" << clientId_
+                  << "': " << e.what() << std::endl;
     }
+
+    isConnected_.store(false);
 }
 
-void MqttMessageSender::sendMessage(const std::string& topic,
-                                    const std::string& message) {
-    if (!isConnected) {
-        std::cerr << "[MQTT] Не подключён — сообщение в '" << topic
-                  << "' не отправлено" << std::endl;
+bool MqttMessageSender::isConnected() const {
+    return isConnected_.load() && client_.is_connected();
+}
+
+void MqttMessageSender::sendMessage(const std::string& topic, const std::string& message) {
+    if (!isConnected()) {
+        std::cerr << "[MQTT WARN] Client '" << clientId_
+                  << "' is disconnected; skipping publish to '" << topic << "'" << std::endl;
         return;
     }
 
     try {
-        auto pubmsg = mqtt::make_message(topic, message);
-        pubmsg->set_qos(1);
-        client->publish(pubmsg);
-        std::cout << "[MQTT ->] " << topic << ": " << message << std::endl;
+        auto msg = mqtt::make_message(topic, message);
+        msg->set_qos(1);
+        client_.publish(msg);
     } catch (const mqtt::exception& e) {
-        std::cerr << "[MQTT ERROR] Ошибка публикации: " << e.what() << std::endl;
+        std::cerr << "[MQTT WARN] Failed to publish to '" << topic
+                  << "': " << e.what() << std::endl;
     }
 }
 
-void MqttMessageSender::subscribe(
-    const std::string& topic,
-    std::function<void(const std::string&, const std::string&)> callback)
-{
-    {
-        std::lock_guard<std::mutex> lock(subscribersMutex);
-        subscribers[topic] = std::move(callback);
+void MqttMessageSender::subscribe(const std::string& topic, MessageCallback callback) {
+    if (topic.empty()) {
+        return;
     }
 
-    if (isConnected) {
-        try {
-            client->subscribe(topic, 1);
-            std::cout << "[MQTT] Подписка на '" << topic << "' активна" << std::endl;
-        } catch (const mqtt::exception& e) {
-            std::cerr << "[MQTT ERROR] Ошибка подписки на '" << topic
-                      << "': " << e.what() << std::endl;
-        }
+    {
+        std::lock_guard<std::mutex> lock(subscribersMutex_);
+        subscribers_[topic] = std::move(callback);
+    }
+
+    // If not yet connected, connected() will restore all saved subscriptions once link is up
+    if (!isConnected()) {
+        return;
+    }
+
+    try {
+        client_.subscribe(topic, 1)->wait();
+    } catch (const mqtt::exception& e) {
+        std::cerr << "[MQTT WARN] Failed to subscribe to '" << topic
+                  << "' (will retry on reconnect): " << e.what() << std::endl;
     }
 }
 
-void MqttMessageSender::connected(const std::string& /*cause*/) {
-    std::cout << "[MQTT] Соединение установлено" << std::endl;
-    isConnected = true;
+bool MqttMessageSender::hasSubscription(const std::string& topic) const {
+    std::lock_guard<std::mutex> lock(subscribersMutex_);
+    return subscribers_.find(topic) != subscribers_.end();
+}
 
-    std::vector<std::string> topicsToSub;
-    {
-        std::lock_guard<std::mutex> lock(subscribersMutex);
-        for (const auto& [topic, _] : subscribers) {
-            topicsToSub.push_back(topic);
+std::vector<std::string> MqttMessageSender::getSubscribedTopics() const {
+    std::lock_guard<std::mutex> lock(subscribersMutex_);
+    std::vector<std::string> topics;
+    topics.reserve(subscribers_.size());
+    for (const auto& [topic, _] : subscribers_) {
+        topics.push_back(topic);
+    }
+    return topics;
+}
+
+bool MqttMessageSender::topicMatchesFilter(const std::string& filter, const std::string& topic) {
+    if (filter.empty() || topic.empty()) {
+        return false;
+    }
+    if (filter == "#") {
+        return true;
+    }
+
+    const auto filterLevels = splitTopicLevels(filter);
+    const auto topicLevels = splitTopicLevels(topic);
+
+    for (size_t i = 0; i < filterLevels.size(); ++i) {
+        const std::string& fLevel = filterLevels[i];
+        if (fLevel == "#") {
+            return (i + 1) == filterLevels.size();
+        }
+        if (i >= topicLevels.size()) {
+            return false;
+        }
+        if (fLevel != "+" && fLevel != topicLevels[i]) {
+            return false;
         }
     }
 
-    for (const auto& topic : topicsToSub) {
-        try {
-            client->subscribe(topic, 1);
-            std::cout << "[MQTT] Подписка на '" << topic << "' активна" << std::endl;
-        } catch (const mqtt::exception& e) {
-            std::cerr << "[MQTT ERROR] Переподписка на '" << topic
-                      << "': " << e.what() << std::endl;
-        }
-    }
+    return topicLevels.size() == filterLevels.size();
+}
+
+void MqttMessageSender::connected(const std::string& cause) {
+    isConnected_.store(true);
+    std::cout << "[MQTT] Connected callback for '" << clientId_ << "'"
+              << (cause.empty() ? "" : (" (" + cause + ")")) << std::endl;
+    resubscribeAllAsync();
 }
 
 void MqttMessageSender::connection_lost(const std::string& cause) {
-    std::cout << "[MQTT] Связь потеряна: " << cause << std::endl;
-    isConnected = false;
-}
-
-bool MqttMessageSender::topicMatches(const std::string& pattern, const std::string& topic) {
-    if (pattern == topic || pattern == "#") return true;
-
-    auto tokenize = [](const std::string& s) {
-        std::vector<std::string> tokens;
-        size_t start = 0, end = 0;
-        while ((end = s.find('/', start)) != std::string::npos) {
-            tokens.push_back(s.substr(start, end - start));
-            start = end + 1;
-        }
-        tokens.push_back(s.substr(start));
-        return tokens;
-    };
-
-    auto patTokens = tokenize(pattern);
-    auto topTokens = tokenize(topic);
-
-    size_t i = 0;
-    for (; i < patTokens.size(); ++i) {
-        if (patTokens[i] == "#") {
-            return true;
-        }
-        if (i >= topTokens.size()) {
-            return false;
-        }
-        if (patTokens[i] != "+" && patTokens[i] != topTokens[i]) {
-            return false;
-        }
-    }
-    return i == topTokens.size();
+    isConnected_.store(false);
+    std::cerr << "[MQTT WARN] Connection lost for '" << clientId_ << "'"
+              << (cause.empty() ? "" : (": " + cause))
+              << " — automatic reconnect active" << std::endl;
 }
 
 void MqttMessageSender::message_arrived(mqtt::const_message_ptr msg) {
+    if (!msg) {
+        return;
+    }
+
     const std::string topic = msg->get_topic();
     const std::string payload = msg->to_string();
 
-    std::vector<std::function<void(const std::string&, const std::string&)>> matchingCallbacks;
+    std::vector<MessageCallback> matchedCallbacks;
     {
-        std::lock_guard<std::mutex> lock(subscribersMutex);
-
-        auto it = subscribers.find(topic);
-        if (it != subscribers.end() && it->second) {
-            matchingCallbacks.push_back(it->second);
-        }
-
-        for (const auto& [pattern, cb] : subscribers) {
-            if (pattern == topic) continue;
-            if (topicMatches(pattern, topic) && cb) {
-                matchingCallbacks.push_back(cb);
+        std::lock_guard<std::mutex> lock(subscribersMutex_);
+        for (const auto& [filter, cb] : subscribers_) {
+            if (cb && topicMatchesFilter(filter, topic)) {
+                matchedCallbacks.push_back(cb);
             }
         }
     }
 
-    if (!matchingCallbacks.empty()) {
-        for (const auto& cb : matchingCallbacks) {
+    for (const auto& cb : matchedCallbacks) {
+        try {
             cb(topic, payload);
+        } catch (const std::exception& e) {
+            std::cerr << "[MQTT ERROR] Exception in callback for topic '" << topic
+                      << "': " << e.what() << std::endl;
+        } catch (...) {
+            std::cerr << "[MQTT ERROR] Unknown exception in callback for topic '"
+                      << topic << "'" << std::endl;
         }
-    } else {
-        std::cout << "[MQTT <-] Сообщение в неизвестный топик '" << topic
-                  << "': " << payload << std::endl;
+    }
+}
+
+void MqttMessageSender::delivery_complete(mqtt::delivery_token_ptr /*token*/) {}
+
+void MqttMessageSender::resubscribeAllAsync() {
+    std::vector<std::string> topics;
+    {
+        std::lock_guard<std::mutex> lock(subscribersMutex_);
+        topics.reserve(subscribers_.size());
+        for (const auto& [topic, _] : subscribers_) {
+            topics.push_back(topic);
+        }
+    }
+
+    for (const auto& topic : topics) {
+        try {
+            client_.subscribe(topic, 1);
+            std::cout << "[MQTT] Restored subscription: " << topic << std::endl;
+        } catch (const mqtt::exception& e) {
+            std::cerr << "[MQTT WARN] Failed to restore subscription '" << topic
+                      << "': " << e.what() << std::endl;
+        }
     }
 }

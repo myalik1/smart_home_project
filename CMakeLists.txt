@@ -105,6 +105,7 @@ add_executable(smart_home_tests
     tests/test_TimerCoverage.cpp
     tests/test_CommandRouting.cpp
     tests/test_DeviceHeartbeat.cpp
+    tests/test_MqttMessageSender.cpp
     src/SmartLamp.cpp
     src/SmartThermostat.cpp
     src/SmartPlug.cpp
@@ -123,9 +124,10 @@ add_executable(smart_home_tests
     src/RuleEngine.cpp
     src/RuleConfigParser.cpp
     src/DeviceHeartbeat.cpp
+    src/MqttMessageSender.cpp
 )
 
-target_link_libraries(smart_home_tests gtest_main SQLite::SQLite3 Threads::Threads)
+target_link_libraries(smart_home_tests gtest_main SQLite::SQLite3 Threads::Threads paho-mqttpp3 paho-mqtt3as)
 
 include(GoogleTest)
 gtest_discover_tests(smart_home_tests)
