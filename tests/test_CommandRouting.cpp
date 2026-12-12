@@ -14,8 +14,10 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <memory>
+#include <system_error>
 #include <string>
 #include <vector>
 
@@ -654,23 +656,54 @@ TEST(ExternalCommandRoutingTest, HubOrchestratorPersistsWildcardTelemetryAndExec
         R"({"deviceName":"Plug1","deviceType":"Plug","isOn":true,"currentPower":120.5})");
     hubMqtt.simulateIncomingMessage(
         "home/radiator1",
-        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"valveLevel":60})");
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"targetValveLevel":60,"currentValveLevel":60})");
     hubMqtt.simulateIncomingMessage(
         "home/therm1",
-        R"({"deviceName":"Therm1","deviceType":"Thermostat","isOn":true,"currentTemperature":20.5,"targetTemperature":22.0,"mode":"HEAT"})");
+        R"({"deviceName":"Therm1","deviceType":"Thermostat","currentTemperature":20.5,"targetTemperature":22.0,"mode":"HEAT"})");
     hubMqtt.simulateIncomingMessage(
         "home/hygro1",
-        R"({"deviceName":"Hygro1","deviceType":"Hygrometer","isOn":true,"currentHumidity":46.5})");
+        R"({"deviceName":"Hygro1","deviceType":"Hygrometer","currentHumidity":46.5})");
 
-    EXPECT_EQ(hubManager.getDeviceHistory("Lamp1", 10).size(), 1u);
-    EXPECT_EQ(hubManager.getDeviceHistory("Plug1", 10).size(), 1u);
-    EXPECT_EQ(hubManager.getDeviceHistory("Rad1", 10).size(), 1u);
-    EXPECT_EQ(hubManager.getDeviceHistory("Therm1", 10).size(), 1u);
-    EXPECT_EQ(hubManager.getDeviceHistory("Hygro1", 10).size(), 1u);
+    const auto lampHist = hubManager.getDeviceHistory("Lamp1", 10);
+    ASSERT_EQ(lampHist.size(), 1u);
+    EXPECT_TRUE(lampHist[0].isOn);
+    EXPECT_EQ(lampHist[0].brightness, 80);
 
-    const std::string tempRulesPath = "tmp_hub_orchestrator_rules.json";
+    const auto plugHist = hubManager.getDeviceHistory("Plug1", 10);
+    ASSERT_EQ(plugHist.size(), 1u);
+    EXPECT_TRUE(plugHist[0].isOn);
+    EXPECT_FLOAT_EQ(plugHist[0].currentPower, 120.5f);
+
+    const auto radHist = hubManager.getDeviceHistory("Rad1", 10);
+    ASSERT_EQ(radHist.size(), 1u);
+    EXPECT_TRUE(radHist[0].isOn);
+    EXPECT_EQ(radHist[0].currentValveLevel, 60);
+
+    const auto thermHist = hubManager.getDeviceHistory("Therm1", 10);
+    ASSERT_EQ(thermHist.size(), 1u);
+    EXPECT_FLOAT_EQ(thermHist[0].currentTemperature, 20.5f);
+    EXPECT_FLOAT_EQ(thermHist[0].targetTemperature, 22.0f);
+    EXPECT_EQ(thermHist[0].mode, "HEAT");
+
+    const auto hygroHist = hubManager.getDeviceHistory("Hygro1", 10);
+    ASSERT_EQ(hygroHist.size(), 1u);
+    EXPECT_FLOAT_EQ(hygroHist[0].currentHumidity, 46.5f);
+
+    struct TempRulesFile {
+        std::filesystem::path path;
+        ~TempRulesFile() {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    };
+
+    const auto uniqueTicks = std::chrono::steady_clock::now().time_since_epoch().count();
+    TempRulesFile tempRules{
+        std::filesystem::temp_directory_path() /
+        ("smart_home_hub_rules_" + std::to_string(uniqueTicks) + ".json")
+    };
     {
-        std::ofstream out(tempRulesPath);
+        std::ofstream out(tempRules.path);
         ASSERT_TRUE(out.is_open());
         out << R"({
             "rules": [
@@ -700,10 +733,7 @@ TEST(ExternalCommandRoutingTest, HubOrchestratorPersistsWildcardTelemetryAndExec
 
     RuleEngine hubRules(&hubManager);
     RuleConfigParser parser;
-    const bool loaded = parser.loadFromFile(tempRulesPath, hubRules);
-    std::remove(tempRulesPath.c_str());
-
-    ASSERT_TRUE(loaded) << parser.getLastError();
+    ASSERT_TRUE(parser.loadFromFile(tempRules.path.string(), hubRules)) << parser.getLastError();
     EXPECT_EQ(parser.getLastLoadedCount(), 2u);
 
     const auto t0 = std::chrono::system_clock::now();

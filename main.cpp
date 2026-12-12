@@ -61,7 +61,17 @@ int main() {
         return 1;
     }
 
-    // Subscribe to all device telemetry topics without instantiating local SmartDevice objects
+    try {
+        sender.connect();
+    } catch (const std::exception& e) {
+        std::cerr << "[Hub ERROR] MQTT connection failed (" << BROKER
+                  << "): " << e.what() << std::endl;
+        storage->close();
+        return 1;
+    }
+
+    // Subscribe after connecting so MQTT broker subscriptions activate immediately,
+    // without instantiating local SmartDevice objects.
     manager.enableWildcardCollection(WILDCARD_TOPIC);
     manager.registerExternalDevice("Lamp1", "home/lamp1");
     manager.registerExternalDevice("Plug1", "home/plug1");
@@ -79,7 +89,8 @@ int main() {
     });
 
     RuleConfigParser parser;
-    if (std::filesystem::exists(RULES_PATH)) {
+    std::error_code rulesEc;
+    if (std::filesystem::exists(RULES_PATH, rulesEc)) {
         if (parser.loadFromFile(RULES_PATH, ruleEngine)) {
             std::cout << "[Hub] Loaded " << parser.getLastLoadedCount()
                       << " rule(s) from '" << RULES_PATH << "'" << std::endl;
@@ -88,18 +99,13 @@ int main() {
                       << "': " << parser.getLastError()
                       << " (continuing with 0 rules)" << std::endl;
         }
+    } else if (rulesEc) {
+        std::cerr << "[Hub WARN] Failed to check rules file '" << RULES_PATH
+                  << "': " << rulesEc.message()
+                  << " (continuing with 0 rules)" << std::endl;
     } else {
         std::cout << "[Hub] Rules file '" << RULES_PATH
                   << "' not found; starting with 0 rules" << std::endl;
-    }
-
-    try {
-        sender.connect();
-    } catch (const std::exception& e) {
-        std::cerr << "[Hub ERROR] MQTT connection failed (" << BROKER
-                  << "): " << e.what() << std::endl;
-        storage->close();
-        return 1;
     }
 
     ruleEngine.start(std::chrono::milliseconds(500));
