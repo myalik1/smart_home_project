@@ -11,7 +11,6 @@ int main() {
     hygrometer.setSender(&sender);
 
     HygrometerEmulator hygroEmu(&hygrometer, 45.0f);
-    hygroEmu.start();
 
     sender.connect();
 
@@ -21,6 +20,7 @@ int main() {
 
     hygrometer.publishState();
 
+    hygroEmu.start();
     DeviceHeartbeat heartbeat(&hygrometer, std::chrono::seconds(5));
     heartbeat.start();
 

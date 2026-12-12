@@ -11,7 +11,6 @@ int main() {
     radiator.setSender(&sender);
 
     RadiatorEmulator radEmu(&radiator, 10);
-    radEmu.start();
 
     sender.connect();
 
@@ -21,6 +20,7 @@ int main() {
 
     radiator.publishState();
 
+    radEmu.start();
     DeviceHeartbeat heartbeat(&radiator, std::chrono::seconds(5));
     heartbeat.start();
 
