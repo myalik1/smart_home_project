@@ -171,9 +171,9 @@ class RuleActionSchema(BaseModel):
 
     @model_validator(mode="after")
     def check_target_exists(self) -> "RuleActionSchema":
-        has_device = bool(self.device and self.device.strip())
-        has_topic = bool(self.topic and self.topic.strip())
-        if not has_device and not has_topic:
+        self.device = self.device.strip() if self.device and self.device.strip() else None
+        self.topic = self.topic.strip() if self.topic and self.topic.strip() else None
+        if not self.device and not self.topic:
             raise ValueError("Either 'device' or 'topic' must be specified in RuleAction")
         return self
 
@@ -195,7 +195,7 @@ class RuleItemSchema(BaseModel):
     time: Optional[str] = Field(default=None, pattern=r"^\d{1,2}:\d{2}(:\d{2})?$")
     repeatDaily: Optional[bool] = None
 
-    timestamp: Optional[int] = None
+    timestamp: Optional[int] = Field(default=None, ge=0)
 
     startTime: Optional[str] = Field(default=None, pattern=r"^\d{1,2}:\d{2}(:\d{2})?$")
     endTime: Optional[str] = Field(default=None, pattern=r"^\d{1,2}:\d{2}(:\d{2})?$")
@@ -212,6 +212,10 @@ class RuleItemSchema(BaseModel):
 
     @model_validator(mode="after")
     def validate_fields_for_rule_type(self) -> "RuleItemSchema":
+        self.id = self.id.strip()
+        if not self.id:
+            raise ValueError("Field 'id' must not be empty or whitespace-only")
+
         if self.type in (RuleTypeEnum.POINT, RuleTypeEnum.TIME_OF_DAY):
             if not self.time:
                 raise ValueError(f"Field 'time' is required for rule type '{self.type.value}'")
@@ -234,6 +238,8 @@ class RuleItemSchema(BaseModel):
                 raise ValueError(f"Field 'endTime' is required for rule type '{self.type.value}'")
             _validate_time_of_day("startTime", self.startTime)
             _validate_time_of_day("endTime", self.endTime)
+            if self.startAction is None and self.action is not None:
+                self.startAction = self.action
             if self.startAction is None:
                 raise ValueError(f"Field 'startAction' is required for rule type '{self.type.value}'")
             if self.endAction is None:

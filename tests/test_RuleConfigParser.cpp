@@ -302,3 +302,39 @@ TEST_F(RuleConfigParserTest, ParsesPeriodicRuleWithIntervalSecondsAndMaxTicks) {
     EXPECT_EQ(interval->getPeriodicInterval().count(), 30000);
     EXPECT_EQ(interval->getMaxTicks(), 4u);
 }
+
+TEST_F(RuleConfigParserTest, SkipsPeriodicRulesWithNonPositiveIntervalsOrNegativeMaxTicks) {
+    const std::string jsonConfig = R"({
+        "rules": [
+            {
+                "id": "zero_interval_ms",
+                "type": "periodic",
+                "intervalMs": 0,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            },
+            {
+                "id": "neg_interval_ms",
+                "type": "periodic",
+                "intervalMs": -100,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            },
+            {
+                "id": "zero_interval_sec",
+                "type": "periodic",
+                "intervalSeconds": 0,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            },
+            {
+                "id": "neg_max_ticks",
+                "type": "periodic",
+                "intervalMs": 100,
+                "maxTicks": -1,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            }
+        ]
+    })";
+
+    EXPECT_TRUE(parser.loadFromString(jsonConfig, *ruleEngine));
+    EXPECT_EQ(parser.getLastLoadedCount(), 0u);
+    EXPECT_EQ(ruleEngine->getTimerCount(), 0u);
+}

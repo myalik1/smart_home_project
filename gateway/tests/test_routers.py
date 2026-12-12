@@ -142,3 +142,18 @@ def test_rules_schema_validation_on_post_endpoint(client: TestClient) -> None:
         "action": {"device": "Lamp1", "command": {"command": "ON"}},
     }
     assert client.post("/api/v1/rules/items", json=valid_periodic).status_code == 201
+
+    # Пробельный device с валидным topic нормализуется до None, а фоллбэк action -> startAction работает и в API
+    normalized_topic_rule = {
+        "id": "good_topic_window",
+        "type": "time_window",
+        "startTime": "09:00:00",
+        "endTime": "18:00:00",
+        "action": {"device": "   ", "topic": " home/lamp1/set ", "command": {"command": "ON"}},
+        "endAction": {"topic": "home/lamp1/set", "command": {"command": "OFF"}},
+    }
+    r_norm = client.post("/api/v1/rules/items", json=normalized_topic_rule)
+    assert r_norm.status_code == 201
+    norm_body = r_norm.json()
+    assert norm_body["startAction"]["device"] is None
+    assert norm_body["startAction"]["topic"] == "home/lamp1/set"

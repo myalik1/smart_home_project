@@ -76,6 +76,14 @@ def test_rule_action_requires_device_or_topic() -> None:
     with pytest.raises(ValidationError):
         RuleActionSchema(device="   ", topic="", command={"command": "ON"})
 
+    normalized_action = RuleActionSchema(
+        device="   ",
+        topic=" home/lamp1/set ",
+        command={"command": "ON"},
+    )
+    assert normalized_action.device is None
+    assert normalized_action.topic == "home/lamp1/set"
+
     rule = RuleItemSchema(
         id="rule_1",
         type=RuleTypeEnum.POINT,
@@ -124,16 +132,37 @@ def test_rule_item_valid_for_all_rule_types() -> None:
     assert periodic_sec.intervalSeconds == 60
     assert periodic_sec.maxTicks == 5
 
+    win_fallback = RuleItemSchema.model_validate(
+        {
+            "id": "r_win_fallback",
+            "type": "time_window",
+            "startTime": "08:00:00",
+            "endTime": "20:00:00",
+            "action": {"device": "Lamp1", "command": {"command": "ON"}},
+            "endAction": {"device": "Lamp1", "command": {"command": "OFF"}},
+        }
+    )
+    assert win_fallback.startAction is not None
+    assert win_fallback.startAction.device == "Lamp1"
+
 
 @pytest.mark.parametrize(
     "payload",
     [
+        # whitespace-only id
+        {
+            "id": "   ",
+            "type": "point",
+            "time": "08:00:00",
+            "action": {"device": "Lamp1", "command": {"command": "ON"}},
+        },
         # point / time_of_day missing time or action, or invalid HH:MM:SS
         {"id": "bad_pt_no_time", "type": "point", "action": {"device": "Lamp1", "command": {"command": "ON"}}},
         {"id": "bad_pt_no_act", "type": "point", "time": "08:00:00"},
         {"id": "bad_pt_hour", "type": "time_of_day", "time": "25:00:00", "action": {"device": "Lamp1", "command": {"command": "ON"}}},
-        # timestamp / point_absolute missing timestamp or action
+        # timestamp / point_absolute missing/negative timestamp or missing action
         {"id": "bad_ts_no_ts", "type": "timestamp", "action": {"device": "Lamp1", "command": {"command": "ON"}}},
+        {"id": "bad_ts_neg", "type": "timestamp", "timestamp": -1, "action": {"device": "Lamp1", "command": {"command": "ON"}}},
         {"id": "bad_ts_no_act", "type": "point_absolute", "timestamp": 1762605000},
         # time_window / interval_window missing startTime/endTime/startAction/endAction or invalid time
         {

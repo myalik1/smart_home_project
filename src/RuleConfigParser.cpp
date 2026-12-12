@@ -208,8 +208,18 @@ bool RuleConfigParser::loadFromString(const std::string& jsonContent, RuleEngine
                 }
 
                 size_t maxTicks = 0;
-                if (item.contains("maxTicks") && item["maxTicks"].is_number()) {
-                    maxTicks = item["maxTicks"].get<size_t>();
+                if (item.contains("maxTicks") && !item["maxTicks"].is_null()) {
+                    if (item["maxTicks"].is_number_unsigned()) {
+                        maxTicks = item["maxTicks"].get<size_t>();
+                    } else if (item["maxTicks"].is_number_integer()) {
+                        const int64_t parsedTicks = item["maxTicks"].get<int64_t>();
+                        if (parsedTicks < 0) {
+                            continue;
+                        }
+                        maxTicks = static_cast<size_t>(parsedTicks);
+                    } else {
+                        continue;
+                    }
                 }
 
                 RuleAction action;
