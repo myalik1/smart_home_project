@@ -67,3 +67,25 @@ TEST_F(SmartThermostatTest, AdvancesPastDotSevenFloatPrecisionBoundary) {
     json published = json::parse(mockSender.topicMessages["home/therm1"]);
     EXPECT_NEAR(published["currentTemperature"].get<float>(), 20.8f, 0.01f);
 }
+
+TEST_F(SmartThermostatTest, PublishesIsOnConsistentWithMode) {
+    thermostat->publishState();
+    json initialState = json::parse(mockSender.topicMessages["home/therm1"]);
+    EXPECT_EQ(initialState["mode"], "OFF");
+    EXPECT_FALSE(initialState["isOn"].get<bool>());
+
+    thermostat->onMessageReceived(R"({"command": "SET_MODE", "mode": "HEAT"})");
+    json heatState = json::parse(mockSender.topicMessages["home/therm1"]);
+    EXPECT_EQ(heatState["mode"], "HEAT");
+    EXPECT_TRUE(heatState["isOn"].get<bool>());
+
+    thermostat->onMessageReceived(R"({"command": "SET_MODE", "mode": "COOL"})");
+    json coolState = json::parse(mockSender.topicMessages["home/therm1"]);
+    EXPECT_EQ(coolState["mode"], "COOL");
+    EXPECT_TRUE(coolState["isOn"].get<bool>());
+
+    thermostat->onMessageReceived(R"({"command": "SET_MODE", "mode": "OFF"})");
+    json offState = json::parse(mockSender.topicMessages["home/therm1"]);
+    EXPECT_EQ(offState["mode"], "OFF");
+    EXPECT_FALSE(offState["isOn"].get<bool>());
+}

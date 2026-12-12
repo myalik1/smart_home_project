@@ -80,3 +80,24 @@ def test_rule_action_requires_device_or_topic() -> None:
         action=RuleActionSchema(device="Lamp1", command={"command": "ON"}),
     )
     assert rule.id == "rule_1"
+
+def test_thermostat_is_on_fallback_when_missing_in_incoming_json() -> None:
+    heat = DeviceTelemetrySchema.model_validate(
+        {"deviceName": "Therm1", "deviceType": "Thermostat", "mode": "HEAT"}
+    )
+    assert heat.isOn is True
+
+    cool = DeviceTelemetrySchema.model_validate(
+        {"deviceName": "Therm1", "deviceType": "Thermostat", "mode": "cool"}
+    )
+    assert cool.isOn is True
+
+    off = DeviceTelemetrySchema.model_validate(
+        {"deviceName": "Therm1", "deviceType": "Thermostat", "mode": "OFF"}
+    )
+    assert off.isOn is False
+
+    explicit = DeviceTelemetrySchema.model_validate(
+        {"deviceName": "Therm1", "deviceType": "Thermostat", "mode": "HEAT", "isOn": False}
+    )
+    assert explicit.isOn is False

@@ -551,7 +551,7 @@ void AnalyticsWidget::renderEventsTable() {
         eventsTable_->setItem(row, 0, new QTableWidgetItem(formatTimestamp(item)));
         eventsTable_->setItem(row, 1, new QTableWidgetItem(item.deviceName));
         eventsTable_->setItem(row, 2, new QTableWidgetItem(item.deviceType));
-        eventsTable_->setItem(row, 3, new QTableWidgetItem(item.isOn ? tr("ВКЛ") : tr("ВЫКЛ")));
+        eventsTable_->setItem(row, 3, new QTableWidgetItem(formatStateSummary(item)));
         eventsTable_->setItem(row, 4, new QTableWidgetItem(formatMetricsSummary(item)));
     }
 }
@@ -579,6 +579,23 @@ QString AnalyticsWidget::inferDeviceType(const QString &deviceName,
         return QStringLiteral("Lamp");
     }
     return QStringLiteral("Unknown");
+}
+
+QString AnalyticsWidget::formatStateSummary(const smarthome::net::DeviceTelemetry &item) {
+    QString devType = item.deviceType;
+    if (devType.isEmpty() || devType == QStringLiteral("Unknown")) {
+        devType = inferDeviceType(item.deviceName, {});
+    }
+
+    if (devType == QStringLiteral("Hygrometer")) {
+        return QStringLiteral("—");
+    }
+    if (devType == QStringLiteral("Thermostat")) {
+        const QString mode = item.mode.trimmed().toUpper();
+        const bool isActive = !mode.isEmpty() && mode != QStringLiteral("OFF");
+        return isActive ? tr("ВКЛ") : tr("ВЫКЛ");
+    }
+    return item.isOn ? tr("ВКЛ") : tr("ВЫКЛ");
 }
 
 QString AnalyticsWidget::formatMetricsSummary(const smarthome::net::DeviceTelemetry &item) {

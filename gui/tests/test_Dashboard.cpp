@@ -549,8 +549,10 @@ private slots:
                 lastAllHistoryTarget = target;
                 statusCode = 200;
                 return R"([
-                    {"deviceName":"Hygro1","deviceType":"Hygrometer","timestamp":1762605120000,"timestampIso":"2026-11-26T07:00:00.000+00:00","isOn":true,"currentHumidity":49.5,"currentTemperature":22.0},
-                    {"deviceName":"Therm1","deviceType":"Thermostat","timestamp":1762605060000,"timestampIso":"2026-11-26T06:59:00.000+00:00","isOn":true,"currentTemperature":22.2,"targetTemperature":23.5,"mode":"HEAT"}
+                    {"deviceName":"Hygro1","deviceType":"Hygrometer","timestamp":1762605120000,"timestampIso":"2026-11-26T07:00:00.000+00:00","isOn":false,"currentHumidity":49.5,"currentTemperature":0.0},
+                    {"deviceName":"Rad1","deviceType":"Radiator","timestamp":1762605090000,"timestampIso":"2026-11-26T06:59:30.000+00:00","isOn":true,"currentValveLevel":65,"currentTemperature":0.0},
+                    {"deviceName":"Therm1","deviceType":"Thermostat","timestamp":1762605060000,"timestampIso":"2026-11-26T06:59:00.000+00:00","isOn":false,"currentTemperature":22.2,"targetTemperature":23.5,"mode":"HEAT"},
+                    {"deviceName":"Therm1","deviceType":"Thermostat","timestamp":1762605000000,"timestampIso":"2026-11-26T06:58:00.000+00:00","isOn":false,"currentTemperature":21.0,"targetTemperature":23.5,"mode":"OFF"}
                 ])";
             }
             statusCode = 404;
@@ -570,9 +572,22 @@ private slots:
         QVERIFY(lastHistoryQuery.contains("start_ts="));
         QVERIFY(lastHistoryQuery.contains("end_ts="));
 
-        QTRY_COMPARE_WITH_TIMEOUT(analytics->eventsTable()->rowCount(), 2, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(analytics->eventsTable()->rowCount(), 4, 2000);
         QCOMPARE(lastAllHistoryTarget, QByteArray("/api/v1/history?limit=100"));
+
         QCOMPARE(analytics->eventsTable()->item(0, 1)->text(), QStringLiteral("Hygro1"));
+        QCOMPARE(analytics->eventsTable()->item(0, 3)->text(), QStringLiteral("—"));
+        QVERIFY(analytics->eventsTable()->item(0, 4)->text().contains(QStringLiteral("49.5")));
+
+        QCOMPARE(analytics->eventsTable()->item(1, 1)->text(), QStringLiteral("Rad1"));
+        QCOMPARE(analytics->eventsTable()->item(1, 3)->text(), QStringLiteral("ВКЛ"));
+        QVERIFY(analytics->eventsTable()->item(1, 4)->text().contains(QStringLiteral("65")));
+
+        QCOMPARE(analytics->eventsTable()->item(2, 1)->text(), QStringLiteral("Therm1"));
+        QCOMPARE(analytics->eventsTable()->item(2, 3)->text(), QStringLiteral("ВКЛ"));
+
+        QCOMPARE(analytics->eventsTable()->item(3, 1)->text(), QStringLiteral("Therm1"));
+        QCOMPARE(analytics->eventsTable()->item(3, 3)->text(), QStringLiteral("ВЫКЛ"));
 
         // Manual date edits switch preset to custom (-1) and convert to Unix ms on refresh
         const QDateTime customStart = QDateTime::fromMSecsSinceEpoch(1762600000000);
