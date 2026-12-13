@@ -4,7 +4,6 @@ from typing import Any, Dict, List, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-
 class DeviceTypeEnum(str, Enum):
     LAMP = "Lamp"
     PLUG = "Plug"
@@ -39,6 +38,7 @@ class RuleTypeEnum(str, Enum):
     TIME_WINDOW = "time_window"
     INTERVAL_WINDOW = "interval_window"
     PERIODIC = "periodic"
+
 
 class CommandRequest(BaseModel):
     command: CommandTypeEnum = Field(..., description="Тип команды управления")
@@ -77,6 +77,7 @@ class CommandResponse(BaseModel):
     deviceName: str
     topic: str
     payload: Dict[str, Any]
+
 
 class DeviceTelemetrySchema(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
@@ -123,12 +124,18 @@ class DeviceTelemetrySchema(BaseModel):
                 if isinstance(mode_val, str):
                     normalized["isOn"] = mode_val.strip().upper() != "OFF"
 
-        if "valveLevel" in normalized and normalized.get("valveLevel", 0) != 0:
-             normalized.setdefault("targetValveLevel", normalized["valveLevel"])
-             normalized.setdefault("currentValveLevel", normalized["valveLevel"])
-        elif "currentValveLevel" in normalized and normalized.get("valveLevel", 0) == 0:
+        has_valve = "valveLevel" in normalized and normalized["valveLevel"] is not None
+        has_current = "currentValveLevel" in normalized and normalized["currentValveLevel"] is not None
+        has_target = "targetValveLevel" in normalized and normalized["targetValveLevel"] is not None
+
+        if has_valve:
+            if not has_current:
+                normalized["currentValveLevel"] = normalized["valveLevel"]
+            if not has_target:
+                normalized["targetValveLevel"] = normalized["valveLevel"]
+        elif has_current:
             normalized["valveLevel"] = normalized["currentValveLevel"]
-        elif "targetValveLevel" in normalized and normalized.get("valveLevel", 0) == 0:
+        elif has_target:
             normalized["valveLevel"] = normalized["targetValveLevel"]
 
         return normalized
@@ -146,22 +153,27 @@ class DeviceTelemetrySchema(BaseModel):
         is_on_raw = row.get("is_on", 0)
         is_on = str(is_on_raw).lower() in ("1", "true")
 
-        return cls(
-            deviceName=row.get("device_name", ""),
-            deviceType=row.get("device_type", "Unknown"),
-            serialNumber=row.get("serial_number") or "",
-            timestamp=int(row.get("timestamp", 0)),
-            isOn=is_on,
-            currentTemperature=float(row.get("temperature", 0.0) or 0.0),
-            targetTemperature=float(row.get("target_temperature", 0.0) or 0.0),
-            currentHumidity=float(row.get("humidity", 0.0) or 0.0),
-            currentPower=float(row.get("power", 0.0) or 0.0),
-            brightness=int(row.get("brightness", 0) or 0),
-            valveLevel=int(row.get("valve_level", 0) or 0),
-            targetValveLevel=int(row.get("target_valve_level", 0) or 0),
-            currentValveLevel=int(row.get("current_valve_level", 0) or 0),
-            mode=row.get("mode") or "OFF",
-        )
+        payload: Dict[str, Any] = {
+            "deviceName": row.get("device_name", ""),
+            "deviceType": row.get("device_type", "Unknown"),
+            "serialNumber": row.get("serial_number") or "",
+            "timestamp": int(row.get("timestamp", 0)),
+            "isOn": is_on,
+            "currentTemperature": float(row.get("temperature", 0.0) or 0.0),
+            "targetTemperature": float(row.get("target_temperature", 0.0) or 0.0),
+            "currentHumidity": float(row.get("humidity", 0.0) or 0.0),
+            "currentPower": float(row.get("power", 0.0) or 0.0),
+            "brightness": int(row.get("brightness", 0) or 0),
+            "mode": row.get("mode") or "OFF",
+        }
+        if row.get("valve_level") not in (None, ""):
+            payload["valveLevel"] = int(row["valve_level"])
+        if row.get("target_valve_level") not in (None, ""):
+            payload["targetValveLevel"] = int(row["target_valve_level"])
+        if row.get("current_valve_level") not in (None, ""):
+            payload["currentValveLevel"] = int(row["current_valve_level"])
+
+        return cls.model_validate(payload)
 
 
 class DeviceStatusResponse(BaseModel):
@@ -171,6 +183,7 @@ class DeviceStatusResponse(BaseModel):
     isOnline: bool = False
     lastSeenMs: Optional[int] = None
     telemetry: Optional[DeviceTelemetrySchema] = None
+
 
 class RuleActionSchema(BaseModel):
     device: Optional[str] = Field(default=None, description="Имя целевого устройства (например, Lamp1)")

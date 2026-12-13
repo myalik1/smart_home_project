@@ -456,7 +456,9 @@ TEST_F(CommandRoutingTest, EndToEndClosedLoopCommandExecutionForThermostatAndRad
     auto radTelemetry = deviceManager->getTelemetry("Rad1");
     ASSERT_TRUE(radTelemetry.has_value());
     EXPECT_TRUE(radTelemetry->isOn);
-    EXPECT_EQ(radTelemetry->valveLevel, 80);
+    EXPECT_EQ(radTelemetry->targetValveLevel, 80);
+    EXPECT_EQ(radTelemetry->currentValveLevel, 0);
+    EXPECT_EQ(radTelemetry->valveLevel, 0);
 }
 
 // ============================================================================

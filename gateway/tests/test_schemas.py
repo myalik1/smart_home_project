@@ -222,3 +222,72 @@ def test_rule_item_valid_for_all_rule_types() -> None:
 def test_rule_item_rejects_incomplete_or_invalid_rules(payload: dict) -> None:
     with pytest.raises(ValidationError):
         RuleItemSchema.model_validate(payload)
+
+def test_radiator_valve_level_normalization_matches_cpp() -> None:
+    # 1. Both current and target -> valveLevel tracks currentValveLevel
+    t1 = DeviceTelemetrySchema.model_validate(
+        {"deviceName": "Rad1", "deviceType": "Radiator", "targetValveLevel": 80, "currentValveLevel": 30}
+    )
+    assert (t1.valveLevel, t1.currentValveLevel, t1.targetValveLevel) == (30, 30, 80)
+
+    # 2. Explicit currentValveLevel == 0 with non-zero target -> valveLevel stays 0
+    t2 = DeviceTelemetrySchema.model_validate(
+        {"deviceName": "Rad1", "deviceType": "Radiator", "targetValveLevel": 80, "currentValveLevel": 0}
+    )
+    assert (t2.valveLevel, t2.currentValveLevel, t2.targetValveLevel) == (0, 0, 80)
+
+    # 3. Only targetValveLevel -> valveLevel falls back to targetValveLevel
+    t3 = DeviceTelemetrySchema.model_validate(
+        {"deviceName": "Rad1", "deviceType": "Radiator", "targetValveLevel": 75}
+    )
+    assert (t3.valveLevel, t3.currentValveLevel, t3.targetValveLevel) == (75, 0, 75)
+
+    # 4. Legacy valveLevel only -> fills missing current and target
+    t4 = DeviceTelemetrySchema.model_validate(
+        {"deviceName": "Rad1", "deviceType": "Radiator", "valveLevel": 65}
+    )
+    assert (t4.valveLevel, t4.currentValveLevel, t4.targetValveLevel) == (65, 65, 65)
+
+    # 5. Legacy valveLevel + explicit currentValveLevel == 0 -> preserves explicit 0, fills missing target
+    t5 = DeviceTelemetrySchema.model_validate(
+        {"deviceName": "Rad1", "deviceType": "Radiator", "valveLevel": 65, "currentValveLevel": 0}
+    )
+    assert (t5.valveLevel, t5.currentValveLevel, t5.targetValveLevel) == (65, 0, 65)
+
+    # 6. All three explicitly provided (including valveLevel == 0) -> preserves all explicit values
+    t6 = DeviceTelemetrySchema.model_validate(
+        {
+            "deviceName": "Rad1",
+            "deviceType": "Radiator",
+            "valveLevel": 0,
+            "currentValveLevel": 25,
+            "targetValveLevel": 75,
+        }
+    )
+    assert (t6.valveLevel, t6.currentValveLevel, t6.targetValveLevel) == (0, 25, 75)
+
+
+def test_radiator_valve_level_from_sqlite_row() -> None:
+    full_row = DeviceTelemetrySchema.from_sqlite_row(
+        {
+            "device_name": "Rad1",
+            "device_type": "Radiator",
+            "timestamp": 1762605005000,
+            "is_on": 1,
+            "valve_level": 0,
+            "target_valve_level": 80,
+            "current_valve_level": 0,
+        }
+    )
+    assert (full_row.valveLevel, full_row.currentValveLevel, full_row.targetValveLevel) == (0, 0, 80)
+
+    legacy_row = DeviceTelemetrySchema.from_sqlite_row(
+        {
+            "device_name": "Rad1",
+            "device_type": "Radiator",
+            "timestamp": 1762605006000,
+            "is_on": 1,
+            "valve_level": 65,
+        }
+    )
+    assert (legacy_row.valveLevel, legacy_row.currentValveLevel, legacy_row.targetValveLevel) == (65, 65, 65)

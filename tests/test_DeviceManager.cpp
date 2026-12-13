@@ -476,3 +476,85 @@ TEST_F(DeviceManagerTest, AttachingNewStorageResetsSavedPayloadDeduplication) {
     mockClient.simulateIncomingMessage("home/lamp1", payload);
     EXPECT_EQ(manager->getDeviceHistory("Lamp1").size(), 1u);
 }
+
+TEST_F(DeviceManagerTest, NormalizesRadiatorValveLevelsConsistentlyWithGateway) {
+    manager->enableWildcardCollection("home/#");
+
+    // 1. Both current and target (typical SmartRadiator payload) -> valveLevel tracks currentValveLevel
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"targetValveLevel":80,"currentValveLevel":30})");
+    auto t1 = manager->getTelemetry("Rad1");
+    ASSERT_TRUE(t1.has_value());
+    EXPECT_EQ(t1->valveLevel, 30);
+    EXPECT_EQ(t1->currentValveLevel, 30);
+    EXPECT_EQ(t1->targetValveLevel, 80);
+    EXPECT_DOUBLE_EQ(t1->getMetric("valveLevel"), 30.0);
+
+    // 2. Explicit currentValveLevel == 0 with non-zero targetValveLevel -> valveLevel stays 0
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"targetValveLevel":80,"currentValveLevel":0})");
+    auto t2 = manager->getTelemetry("Rad1");
+    ASSERT_TRUE(t2.has_value());
+    EXPECT_EQ(t2->valveLevel, 0);
+    EXPECT_EQ(t2->currentValveLevel, 0);
+    EXPECT_EQ(t2->targetValveLevel, 80);
+
+    // 3. Only targetValveLevel present -> valveLevel falls back to targetValveLevel
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"targetValveLevel":75})");
+    auto t3 = manager->getTelemetry("Rad1");
+    ASSERT_TRUE(t3.has_value());
+    EXPECT_EQ(t3->valveLevel, 75);
+    EXPECT_EQ(t3->currentValveLevel, 0);
+    EXPECT_EQ(t3->targetValveLevel, 75);
+
+    // 4. Legacy valveLevel only -> fills missing currentValveLevel and targetValveLevel
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"valveLevel":65})");
+    auto t4 = manager->getTelemetry("Rad1");
+    ASSERT_TRUE(t4.has_value());
+    EXPECT_EQ(t4->valveLevel, 65);
+    EXPECT_EQ(t4->currentValveLevel, 65);
+    EXPECT_EQ(t4->targetValveLevel, 65);
+
+    // 5. Legacy valveLevel + explicit currentValveLevel == 0 -> preserves explicit 0, fills missing target
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"valveLevel":65,"currentValveLevel":0})");
+    auto t5 = manager->getTelemetry("Rad1");
+    ASSERT_TRUE(t5.has_value());
+    EXPECT_EQ(t5->valveLevel, 65);
+    EXPECT_EQ(t5->currentValveLevel, 0);
+    EXPECT_EQ(t5->targetValveLevel, 65);
+
+    // 6. All three explicitly provided (including valveLevel == 0) -> preserves all explicit values
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"valveLevel":0,"currentValveLevel":25,"targetValveLevel":75})");
+    auto t6 = manager->getTelemetry("Rad1");
+    ASSERT_TRUE(t6.has_value());
+    EXPECT_EQ(t6->valveLevel, 0);
+    EXPECT_EQ(t6->currentValveLevel, 25);
+    EXPECT_EQ(t6->targetValveLevel, 75);
+}
+
+TEST_F(DeviceManagerTest, PersistsNormalizedValveLevelsToSqlite) {
+    auto storage = std::make_shared<SQLiteStorage>();
+    ASSERT_TRUE(storage->open(":memory:"));
+    ASSERT_TRUE(manager->attachStorage(storage));
+    manager->enableWildcardCollection("home/#");
+
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"targetValveLevel":80,"currentValveLevel":30})");
+
+    auto history = manager->getDeviceHistory("Rad1", 10);
+    ASSERT_EQ(history.size(), 1u);
+    EXPECT_EQ(history[0].valveLevel, 30);
+    EXPECT_EQ(history[0].currentValveLevel, 30);
+    EXPECT_EQ(history[0].targetValveLevel, 80);
+}
