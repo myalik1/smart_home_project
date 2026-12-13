@@ -115,6 +115,14 @@ class DeviceTelemetrySchema(BaseModel):
         if "currentHumidity" not in normalized and "humidity" in normalized:
             normalized["currentHumidity"] = normalized["humidity"]
 
+        if "isOn" not in normalized or normalized.get("isOn") is None:
+            dev_type = str(normalized.get("deviceType") or "").strip().lower()
+            dev_name = str(normalized.get("deviceName") or "").strip().lower()
+            if dev_type == "thermostat" or (dev_type in ("", "unknown") and dev_name.startswith("therm")):
+                mode_val = normalized.get("mode")
+                if isinstance(mode_val, str):
+                    normalized["isOn"] = mode_val.strip().upper() != "OFF"
+
         if "valveLevel" in normalized and normalized.get("valveLevel", 0) != 0:
              normalized.setdefault("targetValveLevel", normalized["valveLevel"])
              normalized.setdefault("currentValveLevel", normalized["valveLevel"])

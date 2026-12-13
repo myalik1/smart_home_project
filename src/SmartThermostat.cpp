@@ -30,6 +30,7 @@ void SmartThermostat::publishState() {
         data["deviceName"] = deviceName;
         data["serialNumber"] = serialNumber;
         data["deviceType"] = deviceType;
+        data["isOn"] = (mode != "OFF");
         data["mode"] = mode;
         data["targetTemperature"] = targetTemperature;
         data["currentTemperature"] = currentTemperature;
