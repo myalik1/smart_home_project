@@ -4,6 +4,7 @@
 #include "include/RuleEngine.h"
 #include "include/SQLiteStorage.h"
 
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <filesystem>
@@ -32,6 +33,7 @@ int main() {
     const std::string DB_PATH = "data/smart_home.db";
     const std::string RULES_PATH = "data/rules.json";
     const std::string WILDCARD_TOPIC = "home/#";
+    const std::string RULES_RELOAD_TOPIC = "home/system/rules/reload";
 
     const std::filesystem::path dbParent = std::filesystem::path(DB_PATH).parent_path();
     if (!dbParent.empty()) {
@@ -88,24 +90,23 @@ int main() {
                   << target << ": " << action.commandJson << std::endl;
     });
 
-    RuleConfigParser parser;
-    std::error_code rulesEc;
-    if (std::filesystem::exists(RULES_PATH, rulesEc)) {
-        if (parser.loadFromFile(RULES_PATH, ruleEngine)) {
-            std::cout << "[Hub] Loaded " << parser.getLastLoadedCount()
+    std::atomic<bool> rulesReloadRequested{false};
+    sender.subscribe(RULES_RELOAD_TOPIC, [&rulesReloadRequested](const std::string&, const std::string&) {
+        rulesReloadRequested.store(true);
+    });
+
+    RuleFileReloader rulesReloader(RULES_PATH);
+    if (rulesReloader.loadInitial(ruleEngine)) {
+        if (rulesReloader.hasTrackedFile()) {
+            std::cout << "[Hub] Loaded " << rulesReloader.getLastLoadedCount()
                       << " rule(s) from '" << RULES_PATH << "'" << std::endl;
         } else {
-            std::cerr << "[Hub WARN] Failed to load rules from '" << RULES_PATH
-                      << "': " << parser.getLastError()
-                      << " (continuing with 0 rules)" << std::endl;
+            std::cout << "[Hub] Rules file '" << RULES_PATH
+                      << "' not found; starting with 0 rules (watching for creation)" << std::endl;
         }
-    } else if (rulesEc) {
-        std::cerr << "[Hub WARN] Failed to check rules file '" << RULES_PATH
-                  << "': " << rulesEc.message()
-                  << " (continuing with 0 rules)" << std::endl;
     } else {
-        std::cout << "[Hub] Rules file '" << RULES_PATH
-                  << "' not found; starting with 0 rules" << std::endl;
+        std::cerr << "[Hub WARN] " << rulesReloader.getLastError()
+                  << " (continuing with 0 rules)" << std::endl;
     }
 
     ruleEngine.start(std::chrono::milliseconds(500));
@@ -113,12 +114,36 @@ int main() {
     std::cout << "[SmartHomeApp Hub] Started."
               << " MQTT=" << BROKER
               << ", Subscription=" << WILDCARD_TOPIC
+              << ", ReloadTopic=" << RULES_RELOAD_TOPIC
               << ", DB=" << DB_PATH
               << ", Rules=" << ruleEngine.getTimerCount()
               << " (Ctrl+C to exit)" << std::endl;
 
+    auto lastRulesCheck = std::chrono::steady_clock::now();
+    constexpr auto kRulesPollInterval = std::chrono::seconds(1);
+
     while (!g_stopRequested) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+        const bool forceReload = rulesReloadRequested.exchange(false);
+        const auto now = std::chrono::steady_clock::now();
+        if (!forceReload && (now - lastRulesCheck) < kRulesPollInterval) {
+            continue;
+        }
+        lastRulesCheck = now;
+
+        const auto reloadResult = rulesReloader.checkAndReloadIfModified(ruleEngine, forceReload);
+        if (reloadResult == RuleFileReloader::ReloadResult::RELOADED) {
+            std::cout << "[Hub] Hot-reloaded " << rulesReloader.getLastLoadedCount()
+                      << " rule(s) from '" << RULES_PATH << "'" << std::endl;
+        } else if (reloadResult == RuleFileReloader::ReloadResult::CLEARED) {
+            std::cout << "[Hub] Rules file '" << RULES_PATH
+                      << "' removed; active rules cleared" << std::endl;
+        } else if (reloadResult == RuleFileReloader::ReloadResult::ERROR) {
+            std::cerr << "[Hub WARN] Hot-reload failed for '" << RULES_PATH
+                      << "': " << rulesReloader.getLastError()
+                      << " (keeping " << ruleEngine.getTimerCount() << " active rule(s))" << std::endl;
+        }
     }
 
     std::cout << "\n[SmartHomeApp Hub] Shutting down..." << std::endl;
