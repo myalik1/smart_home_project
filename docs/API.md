@@ -334,9 +334,9 @@
 
 2. `"timestamp"` — однократный таймер на конкретную дату/время или Unix timestamp (поле: `timestamp`).
 
-3. `"time_window"` — интервальное правило с временем начала, окончания и действием при выходе из окна (поля: `startTime`, `endTime`, `action`, `endAction`, `repeatDaily`).
+3. `"time_window"` — интервальное правило с временем начала, окончания и действием при выходе из окна (поля: `startTime`, `endTime`, `startAction` — или фоллбэк `action`, `endAction`, `repeatDaily`).
 
-4. `"periodic"` — периодический запуск каждые N секунд/минут (поля: `intervalMs` или `intervalSeconds`, `maxRuns`).
+4. `"periodic"` — периодический запуск каждые N секунд/минут (поля: `intervalMs` или `intervalSeconds`, `maxTicks`).
 
 ```
 {
@@ -347,7 +347,7 @@
   "startTime": "07:00:00",
   "endTime": "09:00:00",
   "repeatDaily": true,
-  "action": {
+  "startAction": {
     "device": "Therm1",
     "command": {
       "command": "SET_TEMPERATURE",
