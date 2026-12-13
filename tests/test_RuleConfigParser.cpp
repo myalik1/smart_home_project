@@ -237,3 +237,104 @@ TEST_F(RuleConfigParserTest, GracefullyHandlesInvalidTypesInsideRuleObjects) {
     EXPECT_FALSE(ruleEngine->hasTimer("bad_ts_string"));
     EXPECT_FALSE(ruleEngine->hasTimer("bad_start_time_number"));
 }
+
+TEST_F(RuleConfigParserTest, ParsesTimeWindowWithFallbackActionAsStartAction) {
+    const std::string jsonConfig = R"({
+        "rules": [
+            {
+                "id": "window_fallback_start",
+                "type": "time_window",
+                "startTime": "08:00:00",
+                "endTime": "20:00:00",
+                "action": {"device": "Lamp1", "command": {"command": "ON"}},
+                "endAction": {"device": "Lamp1", "command": {"command": "OFF"}}
+            }
+        ]
+    })";
+
+    ASSERT_TRUE(parser.loadFromString(jsonConfig, *ruleEngine)) << parser.getLastError();
+    EXPECT_EQ(parser.getLastLoadedCount(), 1u);
+
+    auto interval = std::dynamic_pointer_cast<IntervalTimer>(ruleEngine->getTimer("window_fallback_start"));
+    ASSERT_NE(interval, nullptr);
+    EXPECT_EQ(interval->getStartAction().targetDevice, "Lamp1");
+    EXPECT_NE(interval->getStartAction().commandJson.find("\"ON\""), std::string::npos);
+    EXPECT_NE(interval->getEndAction().commandJson.find("\"OFF\""), std::string::npos);
+}
+
+TEST_F(RuleConfigParserTest, PrefersExplicitStartActionOverFallbackActionInTimeWindow) {
+    const std::string jsonConfig = R"({
+        "rules": [
+            {
+                "id": "window_explicit_start",
+                "type": "time_window",
+                "startTime": "08:00:00",
+                "endTime": "20:00:00",
+                "startAction": {"device": "Lamp1", "command": {"command": "SET_BRIGHTNESS", "value": 80}},
+                "action": {"device": "Lamp1", "command": {"command": "ON"}},
+                "endAction": {"device": "Lamp1", "command": {"command": "OFF"}}
+            }
+        ]
+    })";
+
+    ASSERT_TRUE(parser.loadFromString(jsonConfig, *ruleEngine)) << parser.getLastError();
+    auto interval = std::dynamic_pointer_cast<IntervalTimer>(ruleEngine->getTimer("window_explicit_start"));
+    ASSERT_NE(interval, nullptr);
+    EXPECT_NE(interval->getStartAction().commandJson.find("SET_BRIGHTNESS"), std::string::npos);
+}
+
+TEST_F(RuleConfigParserTest, ParsesPeriodicRuleWithIntervalSecondsAndMaxTicks) {
+    const std::string jsonConfig = R"({
+        "rules": [
+            {
+                "id": "periodic_sec_rule",
+                "type": "periodic",
+                "intervalSeconds": 30,
+                "maxTicks": 4,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            }
+        ]
+    })";
+
+    ASSERT_TRUE(parser.loadFromString(jsonConfig, *ruleEngine)) << parser.getLastError();
+    auto interval = std::dynamic_pointer_cast<IntervalTimer>(ruleEngine->getTimer("periodic_sec_rule"));
+    ASSERT_NE(interval, nullptr);
+    EXPECT_EQ(interval->getPeriodicInterval().count(), 30000);
+    EXPECT_EQ(interval->getMaxTicks(), 4u);
+}
+
+TEST_F(RuleConfigParserTest, SkipsPeriodicRulesWithNonPositiveIntervalsOrNegativeMaxTicks) {
+    const std::string jsonConfig = R"({
+        "rules": [
+            {
+                "id": "zero_interval_ms",
+                "type": "periodic",
+                "intervalMs": 0,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            },
+            {
+                "id": "neg_interval_ms",
+                "type": "periodic",
+                "intervalMs": -100,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            },
+            {
+                "id": "zero_interval_sec",
+                "type": "periodic",
+                "intervalSeconds": 0,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            },
+            {
+                "id": "neg_max_ticks",
+                "type": "periodic",
+                "intervalMs": 100,
+                "maxTicks": -1,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            }
+        ]
+    })";
+
+    EXPECT_TRUE(parser.loadFromString(jsonConfig, *ruleEngine));
+    EXPECT_EQ(parser.getLastLoadedCount(), 0u);
+    EXPECT_EQ(ruleEngine->getTimerCount(), 0u);
+}

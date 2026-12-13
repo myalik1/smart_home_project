@@ -243,7 +243,8 @@ private slots:
         auto *radCard = dashboard.cardForDevice(QStringLiteral("Rad1"));
         QVERIFY(radCard != nullptr);
         QVERIFY(radCard->metricsText().contains(QStringLiteral("65 %")));
-        QVERIFY(radCard->metricsText().contains(QStringLiteral("23.2 °C")));
+        QVERIFY(!radCard->metricsText().contains(QStringLiteral("°C")));
+        QVERIFY(!radCard->metricsText().contains(QStringLiteral("Температура")));
 
         auto *thermCard = dashboard.cardForDevice(QStringLiteral("Therm1"));
         QVERIFY(thermCard != nullptr);
@@ -254,7 +255,8 @@ private slots:
         auto *hygroCard = dashboard.cardForDevice(QStringLiteral("Hygro1"));
         QVERIFY(hygroCard != nullptr);
         QVERIFY(hygroCard->metricsText().contains(QStringLiteral("48.5 %")));
-        QVERIFY(hygroCard->metricsText().contains(QStringLiteral("22.1 °C")));
+        QVERIFY(!hygroCard->metricsText().contains(QStringLiteral("°C")));
+        QVERIFY(!hygroCard->metricsText().contains(QStringLiteral("Температура")));
 
         // Live telemetry switches Offline -> Online and updates metrics
         DeviceTelemetry hygroLive = hygro;
@@ -523,7 +525,8 @@ private slots:
                 statusCode = 200;
                 return R"([
                     {"deviceName":"Therm1","deviceType":"Thermostat","topic":"home/therm1","isOnline":true},
-                    {"deviceName":"Hygro1","deviceType":"Hygrometer","topic":"home/hygro1","isOnline":true}
+                    {"deviceName":"Hygro1","deviceType":"Hygrometer","topic":"home/hygro1","isOnline":true},
+                    {"deviceName":"Rad1","deviceType":"Radiator","topic":"home/radiator1","isOnline":true}
                 ])";
             }
             if (method == "GET" && target == "/api/v1/health") {
@@ -542,7 +545,14 @@ private slots:
                 lastHistoryQuery = target;
                 statusCode = 200;
                 return R"([
-                    {"deviceName":"Hygro1","deviceType":"Hygrometer","timestamp":1762605120000,"isOn":true,"currentHumidity":49.5,"currentTemperature":22.0}
+                    {"deviceName":"Hygro1","deviceType":"Hygrometer","timestamp":1762605120000,"isOn":true,"currentHumidity":49.5,"currentTemperature":0.0}
+                ])";
+            }
+            if (method == "GET" && target.startsWith("/api/v1/devices/Rad1/history")) {
+                lastHistoryQuery = target;
+                statusCode = 200;
+                return R"([
+                    {"deviceName":"Rad1","deviceType":"Radiator","timestamp":1762605090000,"isOn":true,"currentValveLevel":65,"currentTemperature":0.0}
                 ])";
             }
             if (method == "GET" && target.startsWith("/api/v1/history")) {
@@ -577,11 +587,13 @@ private slots:
 
         QCOMPARE(analytics->eventsTable()->item(0, 1)->text(), QStringLiteral("Hygro1"));
         QCOMPARE(analytics->eventsTable()->item(0, 3)->text(), QStringLiteral("—"));
-        QVERIFY(analytics->eventsTable()->item(0, 4)->text().contains(QStringLiteral("49.5")));
+        QCOMPARE(analytics->eventsTable()->item(0, 4)->text(), QStringLiteral("Влажность 49.5 %"));
+        QVERIFY(!analytics->eventsTable()->item(0, 4)->text().contains(QStringLiteral("°C")));
 
         QCOMPARE(analytics->eventsTable()->item(1, 1)->text(), QStringLiteral("Rad1"));
         QCOMPARE(analytics->eventsTable()->item(1, 3)->text(), QStringLiteral("ВКЛ"));
-        QVERIFY(analytics->eventsTable()->item(1, 4)->text().contains(QStringLiteral("65")));
+        QCOMPARE(analytics->eventsTable()->item(1, 4)->text(), QStringLiteral("Клапан 65 %"));
+        QVERIFY(!analytics->eventsTable()->item(1, 4)->text().contains(QStringLiteral("°C")));
 
         QCOMPARE(analytics->eventsTable()->item(2, 1)->text(), QStringLiteral("Therm1"));
         QCOMPARE(analytics->eventsTable()->item(2, 3)->text(), QStringLiteral("ВКЛ"));
@@ -601,6 +613,12 @@ private slots:
         QVERIFY(lastHistoryQuery.contains("start_ts=1762600000000"));
         QVERIFY(lastHistoryQuery.contains("end_ts=1762606000000"));
         QTRY_VERIFY_WITH_TIMEOUT(analytics->chart()->title().contains(QStringLiteral("Hygro1")), 2000);
+        QCOMPARE(analytics->chart()->series().size(), 1);
+
+        analytics->deviceComboBox()->setCurrentText(QStringLiteral("Rad1"));
+        QTRY_VERIFY_WITH_TIMEOUT(lastHistoryQuery.startsWith("/api/v1/devices/Rad1/history"), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(analytics->chart()->title().contains(QStringLiteral("Rad1")), 2000);
+        QCOMPARE(analytics->chart()->series().size(), 1);
     }
 
     void testAnalyticsLiveWebSocketFallbackWhenSqliteEmpty() {

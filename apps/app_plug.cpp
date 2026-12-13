@@ -11,7 +11,6 @@ int main() {
     plug.setSender(&sender);
 
     PlugEmulator plgEmu(&plug);
-    plgEmu.start();
 
     sender.connect();
 
@@ -21,6 +20,7 @@ int main() {
 
     plug.publishState();
 
+    plgEmu.start();
     DeviceHeartbeat heartbeat(&plug, std::chrono::seconds(5));
     heartbeat.start();
 

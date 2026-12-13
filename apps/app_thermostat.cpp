@@ -12,7 +12,6 @@ int main() {
     thermostat.setSender(&sender);
 
     ThermostatEmulator thermoEmu(&thermostat, 16.0f);
-    thermoEmu.start();
 
     sender.connect();
 
@@ -26,6 +25,7 @@ int main() {
 
     thermostat.publishState();
 
+    thermoEmu.start();
     DeviceHeartbeat heartbeat(&thermostat, std::chrono::seconds(5));
     heartbeat.start();
 

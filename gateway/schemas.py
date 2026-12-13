@@ -179,9 +179,20 @@ class RuleActionSchema(BaseModel):
 
     @model_validator(mode="after")
     def check_target_exists(self) -> "RuleActionSchema":
+        self.device = self.device.strip() if self.device and self.device.strip() else None
+        self.topic = self.topic.strip() if self.topic and self.topic.strip() else None
         if not self.device and not self.topic:
             raise ValueError("Either 'device' or 'topic' must be specified in RuleAction")
         return self
+
+
+def _validate_time_of_day(field_name: str, value: str) -> None:
+    parts = value.split(":")
+    hours = int(parts[0])
+    minutes = int(parts[1])
+    seconds = int(parts[2]) if len(parts) == 3 else 0
+    if not (0 <= hours <= 23 and 0 <= minutes <= 59 and 0 <= seconds <= 59):
+        raise ValueError(f"Field '{field_name}' must be a valid time in 00:00:00..23:59:59, got '{value}'")
 
 
 class RuleItemSchema(BaseModel):
@@ -192,7 +203,7 @@ class RuleItemSchema(BaseModel):
     time: Optional[str] = Field(default=None, pattern=r"^\d{1,2}:\d{2}(:\d{2})?$")
     repeatDaily: Optional[bool] = None
 
-    timestamp: Optional[int] = None
+    timestamp: Optional[int] = Field(default=None, ge=0)
 
     startTime: Optional[str] = Field(default=None, pattern=r"^\d{1,2}:\d{2}(:\d{2})?$")
     endTime: Optional[str] = Field(default=None, pattern=r"^\d{1,2}:\d{2}(:\d{2})?$")
@@ -206,6 +217,51 @@ class RuleItemSchema(BaseModel):
     maxTicks: Optional[int] = Field(default=None, ge=0)
 
     action: Optional[RuleActionSchema] = None
+
+    @model_validator(mode="after")
+    def validate_fields_for_rule_type(self) -> "RuleItemSchema":
+        self.id = self.id.strip()
+        if not self.id:
+            raise ValueError("Field 'id' must not be empty or whitespace-only")
+
+        if self.type in (RuleTypeEnum.POINT, RuleTypeEnum.TIME_OF_DAY):
+            if not self.time:
+                raise ValueError(f"Field 'time' is required for rule type '{self.type.value}'")
+            _validate_time_of_day("time", self.time)
+            if self.action is None:
+                raise ValueError(f"Field 'action' is required for rule type '{self.type.value}'")
+            return self
+
+        if self.type in (RuleTypeEnum.POINT_ABSOLUTE, RuleTypeEnum.TIMESTAMP):
+            if self.timestamp is None:
+                raise ValueError(f"Field 'timestamp' is required for rule type '{self.type.value}'")
+            if self.action is None:
+                raise ValueError(f"Field 'action' is required for rule type '{self.type.value}'")
+            return self
+
+        if self.type in (RuleTypeEnum.TIME_WINDOW, RuleTypeEnum.INTERVAL_WINDOW):
+            if not self.startTime:
+                raise ValueError(f"Field 'startTime' is required for rule type '{self.type.value}'")
+            if not self.endTime:
+                raise ValueError(f"Field 'endTime' is required for rule type '{self.type.value}'")
+            _validate_time_of_day("startTime", self.startTime)
+            _validate_time_of_day("endTime", self.endTime)
+            if self.startAction is None and self.action is not None:
+                self.startAction = self.action
+            if self.startAction is None:
+                raise ValueError(f"Field 'startAction' is required for rule type '{self.type.value}'")
+            if self.endAction is None:
+                raise ValueError(f"Field 'endAction' is required for rule type '{self.type.value}'")
+            return self
+
+        if self.type == RuleTypeEnum.PERIODIC:
+            if self.intervalMs is None and self.intervalSeconds is None:
+                raise ValueError("Either 'intervalMs' or 'intervalSeconds' is required for rule type 'periodic'")
+            if self.action is None:
+                raise ValueError("Field 'action' is required for rule type 'periodic'")
+            return self
+
+        return self
 
 
 class RulesConfigSchema(BaseModel):
