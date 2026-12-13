@@ -3,6 +3,7 @@
 #include "../include/RuleEngine.h"
 #include "../include/DeviceManager.h"
 #include "../include/RuleConfigParser.h"
+#include "../include/SQLiteStorage.h"
 #include "../include/SmartLamp.h"
 #include "../include/SmartPlug.h"
 #include "../include/SmartThermostat.h"
@@ -12,7 +13,11 @@
 #include "MockMqttClient.h"
 
 #include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <system_error>
 #include <string>
 #include <vector>
 
@@ -618,4 +623,129 @@ TEST(ExternalCommandRoutingTest, RuleEngineRoutesToAutoDiscoveredExternalDevices
     ASSERT_EQ(hubMqtt.sentMessages.size(), 1u);
     EXPECT_EQ(hubMqtt.sentMessages[0].topic, "home/therm1/set");
     EXPECT_EQ(json::parse(hubMqtt.sentMessages[0].payload)["mode"], "HEAT");
+}
+
+TEST(ExternalCommandRoutingTest, HubOrchestratorPersistsWildcardTelemetryAndExecutesLoadedFileRules) {
+    MockMqttClient hubMqtt;
+    DeviceManager hubManager(&hubMqtt);
+
+    auto storage = std::make_shared<SQLiteStorage>();
+    ASSERT_TRUE(storage->open(":memory:"));
+    ASSERT_TRUE(hubManager.attachStorage(storage));
+
+    hubManager.enableWildcardCollection("home/#");
+    ASSERT_TRUE(hubManager.registerExternalDevice("Lamp1", "home/lamp1"));
+    ASSERT_TRUE(hubManager.registerExternalDevice("Plug1", "home/plug1"));
+    ASSERT_TRUE(hubManager.registerExternalDevice("Rad1", "home/radiator1"));
+    ASSERT_TRUE(hubManager.registerExternalDevice("Therm1", "home/therm1"));
+    ASSERT_TRUE(hubManager.registerExternalDevice("Hygro1", "home/hygro1"));
+
+    EXPECT_EQ(hubManager.getDeviceCount(), 0u);
+    EXPECT_TRUE(hubMqtt.isSubscribed("home/#"));
+    EXPECT_FALSE(hubMqtt.isSubscribed("home/lamp1/set"));
+    EXPECT_FALSE(hubMqtt.isSubscribed("home/plug1/set"));
+    EXPECT_FALSE(hubMqtt.isSubscribed("home/radiator1/set"));
+    EXPECT_FALSE(hubMqtt.isSubscribed("home/therm1/set"));
+    EXPECT_FALSE(hubMqtt.isSubscribed("home/hygro1/set"));
+
+    hubMqtt.simulateIncomingMessage(
+        "home/lamp1",
+        R"({"deviceName":"Lamp1","deviceType":"Lamp","isOn":true,"brightness":80})");
+    hubMqtt.simulateIncomingMessage(
+        "home/plug1",
+        R"({"deviceName":"Plug1","deviceType":"Plug","isOn":true,"currentPower":120.5})");
+    hubMqtt.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"targetValveLevel":60,"currentValveLevel":60})");
+    hubMqtt.simulateIncomingMessage(
+        "home/therm1",
+        R"({"deviceName":"Therm1","deviceType":"Thermostat","currentTemperature":20.5,"targetTemperature":22.0,"mode":"HEAT"})");
+    hubMqtt.simulateIncomingMessage(
+        "home/hygro1",
+        R"({"deviceName":"Hygro1","deviceType":"Hygrometer","currentHumidity":46.5})");
+
+    const auto lampHist = hubManager.getDeviceHistory("Lamp1", 10);
+    ASSERT_EQ(lampHist.size(), 1u);
+    EXPECT_TRUE(lampHist[0].isOn);
+    EXPECT_EQ(lampHist[0].brightness, 80);
+
+    const auto plugHist = hubManager.getDeviceHistory("Plug1", 10);
+    ASSERT_EQ(plugHist.size(), 1u);
+    EXPECT_TRUE(plugHist[0].isOn);
+    EXPECT_FLOAT_EQ(plugHist[0].currentPower, 120.5f);
+
+    const auto radHist = hubManager.getDeviceHistory("Rad1", 10);
+    ASSERT_EQ(radHist.size(), 1u);
+    EXPECT_TRUE(radHist[0].isOn);
+    EXPECT_EQ(radHist[0].currentValveLevel, 60);
+
+    const auto thermHist = hubManager.getDeviceHistory("Therm1", 10);
+    ASSERT_EQ(thermHist.size(), 1u);
+    EXPECT_FLOAT_EQ(thermHist[0].currentTemperature, 20.5f);
+    EXPECT_FLOAT_EQ(thermHist[0].targetTemperature, 22.0f);
+    EXPECT_EQ(thermHist[0].mode, "HEAT");
+
+    const auto hygroHist = hubManager.getDeviceHistory("Hygro1", 10);
+    ASSERT_EQ(hygroHist.size(), 1u);
+    EXPECT_FLOAT_EQ(hygroHist[0].currentHumidity, 46.5f);
+
+    struct TempRulesFile {
+        std::filesystem::path path;
+        ~TempRulesFile() {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    };
+
+    const auto uniqueTicks = std::chrono::steady_clock::now().time_since_epoch().count();
+    TempRulesFile tempRules{
+        std::filesystem::temp_directory_path() /
+        ("smart_home_hub_rules_" + std::to_string(uniqueTicks) + ".json")
+    };
+    {
+        std::ofstream out(tempRules.path);
+        ASSERT_TRUE(out.is_open());
+        out << R"({
+            "rules": [
+                {
+                    "id": "hub_lamp_on",
+                    "type": "periodic",
+                    "intervalMs": 100,
+                    "maxTicks": 1,
+                    "action": {
+                        "device": "Lamp1",
+                        "command": {"command": "ON"}
+                    }
+                },
+                {
+                    "id": "hub_therm_temp",
+                    "type": "periodic",
+                    "intervalMs": 100,
+                    "maxTicks": 1,
+                    "action": {
+                        "device": "Therm1",
+                        "command": {"command": "SET_TEMPERATURE", "value": 23.0}
+                    }
+                }
+            ]
+        })";
+    }
+
+    RuleEngine hubRules(&hubManager);
+    RuleConfigParser parser;
+    ASSERT_TRUE(parser.loadFromFile(tempRules.path.string(), hubRules)) << parser.getLastError();
+    EXPECT_EQ(parser.getLastLoadedCount(), 2u);
+
+    const auto t0 = std::chrono::system_clock::now();
+    hubRules.tick(t0);
+    hubRules.tick(t0 + std::chrono::milliseconds(100));
+
+    ASSERT_EQ(hubMqtt.sentMessages.size(), 2u);
+    std::unordered_map<std::string, std::string> sentMap;
+    for (const auto& msg : hubMqtt.sentMessages) {
+        sentMap[msg.topic] = msg.payload;
+    }
+    EXPECT_EQ(json::parse(sentMap["home/lamp1/set"])["command"], "ON");
+    EXPECT_EQ(json::parse(sentMap["home/therm1/set"])["command"], "SET_TEMPERATURE");
+    EXPECT_DOUBLE_EQ(json::parse(sentMap["home/therm1/set"])["value"].get<double>(), 23.0);
 }
