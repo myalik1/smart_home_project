@@ -53,6 +53,7 @@ int main() {
         return 1;
     }
 
+    std::atomic<bool> rulesReloadRequested{false};
     MqttMessageSender sender(BROKER, CLIENT_ID);
     DeviceManager manager(&sender);
 
@@ -90,7 +91,6 @@ int main() {
                   << target << ": " << action.commandJson << std::endl;
     });
 
-    std::atomic<bool> rulesReloadRequested{false};
     sender.subscribe(RULES_RELOAD_TOPIC, [&rulesReloadRequested](const std::string&, const std::string&) {
         rulesReloadRequested.store(true);
     });

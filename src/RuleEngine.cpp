@@ -201,20 +201,19 @@ void RuleEngine::clearTimers() {
 }
 
 void RuleEngine::replaceTimers(const std::vector<std::shared_ptr<ITimer>>& newTimers) {
-    std::vector<std::shared_ptr<ITimer>> validTimers;
-    validTimers.reserve(newTimers.size());
+    std::unordered_map<std::string, std::shared_ptr<ITimer>> newMap;
+    newMap.reserve(newTimers.size());
     for (const auto& timer : newTimers) {
         if (!timer || timer->getId().empty()) {
             continue;
         }
         bindTimerCallback(timer);
-        validTimers.push_back(timer);
+        newMap.emplace(timer->getId(), timer);
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    timers_.clear();
-    for (auto& timer : validTimers) {
-        timers_.emplace(timer->getId(), std::move(timer));
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        timers_.swap(newMap);
     }
 }
 

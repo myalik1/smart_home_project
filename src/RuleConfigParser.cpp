@@ -429,6 +429,7 @@ RuleFileReloader::RuleFileReloader(std::string filePath)
 
 bool RuleFileReloader::loadInitial(RuleEngine& engine) {
     lastError_.clear();
+    hasFailedSnapshot_ = false;
     failedRetryCount_ = 0;
 
     std::error_code ec;
@@ -482,6 +483,7 @@ RuleFileReloader::ReloadResult RuleFileReloader::checkAndReloadIfModified(RuleEn
             hasFile_ = false;
             lastLoadedCount_ = 0;
             lastFileSize_ = 0;
+            hasFailedSnapshot_ = false;
             failedRetryCount_ = 0;
             return ReloadResult::CLEARED;
         }
@@ -504,20 +506,25 @@ RuleFileReloader::ReloadResult RuleFileReloader::checkAndReloadIfModified(RuleEn
         return ReloadResult::UNCHANGED;
     }
 
-    if (changed) {
-        failedRetryCount_ = 0;
-    }
-
     RuleConfigParser parser;
     if (!parser.reloadFromFile(filePath_, engine)) {
         lastError_ = parser.getLastError();
-        ++failedRetryCount_;
+        const bool sameFailedSnapshot = hasFailedSnapshot_ &&
+                                        writeTime == lastFailedWriteTime_ &&
+                                        currentSize == lastFailedFileSize_;
+        failedRetryCount_ = sameFailedSnapshot ? (failedRetryCount_ + 1) : 1;
+        hasFailedSnapshot_ = true;
+        lastFailedWriteTime_ = writeTime;
+        lastFailedFileSize_ = currentSize;
+
         // Retry on the next couple of checks in case an external writer is still flushing the file;
         // afterwards settle on the failing mtime/size until the file changes again to avoid log spam.
         if (failedRetryCount_ >= 3) {
             hasFile_ = true;
             lastWriteTime_ = writeTime;
             lastFileSize_ = currentSize;
+            hasFailedSnapshot_ = false;
+            failedRetryCount_ = 0;
         }
         return ReloadResult::ERROR;
     }
@@ -526,6 +533,7 @@ RuleFileReloader::ReloadResult RuleFileReloader::checkAndReloadIfModified(RuleEn
     lastWriteTime_ = writeTime;
     lastFileSize_ = currentSize;
     lastLoadedCount_ = parser.getLastLoadedCount();
+    hasFailedSnapshot_ = false;
     failedRetryCount_ = 0;
     return ReloadResult::RELOADED;
 }

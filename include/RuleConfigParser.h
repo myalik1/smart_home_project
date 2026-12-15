@@ -67,5 +67,8 @@ private:
     bool hasFile_ = false;
     std::filesystem::file_time_type lastWriteTime_{};
     std::uintmax_t lastFileSize_ = 0;
+    bool hasFailedSnapshot_ = false;
+    std::filesystem::file_time_type lastFailedWriteTime_{};
+    std::uintmax_t lastFailedFileSize_ = 0;
     int failedRetryCount_ = 0;
 };
