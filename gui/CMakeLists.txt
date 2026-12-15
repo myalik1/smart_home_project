@@ -74,6 +74,21 @@ target_link_libraries(SmartHomeGui PRIVATE
     SmartHomeGuiUi
 )
 
+include(GNUInstallDirs)
+
+install(TARGETS SmartHomeGui
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+
+if(UNIX AND NOT APPLE)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/smarthome-gui.desktop"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/applications"
+    )
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/smarthome-gui.png"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps"
+    )
+endif()
+
 if(BUILD_GUI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test)
 

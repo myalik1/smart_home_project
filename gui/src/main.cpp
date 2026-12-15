@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QColor>
+#include <QIcon>
 #include <QPalette>
 #include <QStyleFactory>
 
@@ -32,6 +33,7 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("SmartHomeGui"));
     app.setOrganizationName(QStringLiteral("SmartHome"));
+    app.setWindowIcon(QIcon(QStringLiteral(":/icons/smarthome-gui.png")));
     applyLightThemePalette(app);
 
     MainWindow window;

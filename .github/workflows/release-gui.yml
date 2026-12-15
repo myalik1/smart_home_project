@@ -1,0 +1,131 @@
+name: Release Qt GUI
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-appimage:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build and AppImage dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build build-essential \
+            libgl1-mesa-dev libxkbcommon-dev \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-xkb1 \
+            libvulkan-dev desktop-file-utils patchelf file curl
+
+      - name: Install Qt 6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          host: 'linux'
+          target: 'desktop'
+          arch: 'linux_gcc_64'
+          modules: 'qtwebsockets qtcharts'
+
+      - name: Validate desktop entry
+        run: desktop-file-validate gui/packaging/smarthome-gui.desktop
+
+      - name: Build and package SmartHomeGui.AppImage
+        run: |
+          chmod +x scripts/package_gui_linux.sh
+          ./scripts/package_gui_linux.sh
+
+      - name: Verify AppImage contents
+        run: |
+          test -x dist/SmartHomeGui.AppImage
+          mkdir -p /tmp/appimage-check
+          (cd /tmp/appimage-check && "${GITHUB_WORKSPACE}/dist/SmartHomeGui.AppImage" --appimage-extract >/dev/null)
+          test -x /tmp/appimage-check/squashfs-root/usr/bin/SmartHomeGui
+          ls /tmp/appimage-check/squashfs-root/usr/lib/libQt6Core.so* >/dev/null
+          rm -rf /tmp/appimage-check
+
+      - name: Upload Linux AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartHomeGui-linux-AppImage
+          path: dist/SmartHomeGui.AppImage
+
+  build-windows-zip:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+          modules: 'qtwebsockets qtcharts'
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build and package Windows portable ZIP
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'dev' }}
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package_gui_windows.ps1 `
+            -BuildDir build-gui-release `
+            -OutputDir dist `
+            -Version "$env:RELEASE_VERSION"
+
+      - name: Verify Windows portable ZIP contents
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Path dist -Filter "SmartHomeGui-*.zip" | Select-Object -First 1
+          if (-not $zip) { throw "No Windows ZIP artifact found in dist/" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            $entries = $archive.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            foreach ($req in @("SmartHomeGui/SmartHomeGui.exe", "SmartHomeGui/Qt6Core.dll", "SmartHomeGui/Qt6Widgets.dll", "SmartHomeGui/Qt6Charts.dll", "SmartHomeGui/Qt6WebSockets.dll")) {
+              if (-not ($entries -contains $req)) {
+                throw "Missing expected entry in ZIP: $req"
+              }
+            }
+          } finally {
+            $archive.Dispose()
+          }
+
+      - name: Upload Windows ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartHomeGui-windows-zip
+          path: dist/SmartHomeGui-*.zip
+
+  publish-release:
+    needs:
+      - build-linux-appimage
+      - build-windows-zip
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

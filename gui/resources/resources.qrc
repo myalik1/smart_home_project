@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/">
         <file>styles/app.qss</file>
+        <file>icons/smarthome-gui.png</file>
     </qresource>
 </RCC>
