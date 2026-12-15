@@ -56,7 +56,7 @@ app.include_router(ws_router)
 
 @app.get("/health", tags=["System"])
 @app.get("/api/v1/health", tags=["System"])
-async def health_check():
+def health_check():
     devices = mqtt_service.get_all_devices()
     online_devices = [d.deviceName for d in devices if d.isOnline]
 

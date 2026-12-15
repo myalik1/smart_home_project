@@ -1,6 +1,15 @@
+from concurrent.futures import ThreadPoolExecutor
+import inspect
+
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from gateway.main import app
 from gateway.mqtt_service import mqtt_service
+from gateway.routers import devices as devices_router
+from gateway.routers import history as history_router
+from gateway.routers import rules as rules_router
+from gateway.schemas import RuleActionSchema, RuleItemSchema, RuleTypeEnum
 
 
 def test_health_endpoint(client: TestClient) -> None:
@@ -91,3 +100,124 @@ def test_rules_crud_endpoints(client: TestClient) -> None:
 
     # Повторное удаление несуществующего правила -> 404 Not Found
     assert client.delete("/api/v1/rules/items/night_off").status_code == 404
+
+
+def test_rules_schema_validation_on_post_endpoint(client: TestClient) -> None:
+    # Неполный time_window (без endAction) -> 422
+    bad_window_no_end = {
+        "id": "bad_win_end",
+        "type": "time_window",
+        "startTime": "08:00:00",
+        "endTime": "10:00:00",
+        "startAction": {"device": "Lamp1", "command": {"command": "ON"}},
+    }
+    assert client.post("/api/v1/rules/items", json=bad_window_no_end).status_code == 422
+
+    # Неполный time_window (без startAction) -> 422
+    bad_window_no_start = {
+        "id": "bad_win_start",
+        "type": "time_window",
+        "startTime": "08:00:00",
+        "endTime": "10:00:00",
+        "endAction": {"device": "Lamp1", "command": {"command": "OFF"}},
+    }
+    assert client.post("/api/v1/rules/items", json=bad_window_no_start).status_code == 422
+
+    # Неполный periodic (без intervalMs / intervalSeconds) -> 422
+    bad_periodic = {
+        "id": "bad_periodic",
+        "type": "periodic",
+        "action": {"device": "Lamp1", "command": {"command": "ON"}},
+    }
+    assert client.post("/api/v1/rules/items", json=bad_periodic).status_code == 422
+
+    # Валидные time_window и periodic -> 201 Created
+    valid_window = {
+        "id": "good_window",
+        "type": "time_window",
+        "startTime": "08:00:00",
+        "endTime": "10:00:00",
+        "repeatDaily": True,
+        "startAction": {"device": "Lamp1", "command": {"command": "ON"}},
+        "endAction": {"device": "Lamp1", "command": {"command": "OFF"}},
+    }
+    assert client.post("/api/v1/rules/items", json=valid_window).status_code == 201
+
+    valid_periodic = {
+        "id": "good_periodic",
+        "type": "periodic",
+        "intervalSeconds": 30,
+        "maxTicks": 5,
+        "action": {"device": "Lamp1", "command": {"command": "ON"}},
+    }
+    assert client.post("/api/v1/rules/items", json=valid_periodic).status_code == 201
+
+    # Пробельный device с валидным topic нормализуется до None, а фоллбэк action -> startAction работает и в API
+    normalized_topic_rule = {
+        "id": "good_topic_window",
+        "type": "time_window",
+        "startTime": "09:00:00",
+        "endTime": "18:00:00",
+        "action": {"device": "   ", "topic": " home/lamp1/set ", "command": {"command": "ON"}},
+        "endAction": {"topic": "home/lamp1/set", "command": {"command": "OFF"}},
+    }
+    r_norm = client.post("/api/v1/rules/items", json=normalized_topic_rule)
+    assert r_norm.status_code == 201
+    norm_body = r_norm.json()
+    assert norm_body["startAction"]["device"] is None
+    assert norm_body["startAction"]["topic"] == "home/lamp1/set"
+
+def test_http_endpoints_are_synchronous() -> None:
+    http_routes = [
+        route
+        for route in (
+            *app.routes,
+            *devices_router.router.routes,
+            *history_router.router.routes,
+            *rules_router.router.routes,
+        )
+        if isinstance(route, APIRoute)
+    ]
+
+    for route in http_routes:
+        assert not inspect.iscoroutinefunction(route.endpoint), (
+            f"HTTP route {route.path} ({route.endpoint.__name__}) must be a sync def handler"
+        )
+
+    checked_paths = {route.path for route in http_routes}
+    assert {
+        "/health",
+        "/api/v1/health",
+        "/devices",
+        "/devices/{device_name}",
+        "/devices/{device_name}/command",
+        "/devices/{device_name}/history",
+        "/history",
+        "/rules",
+        "/rules/items",
+        "/rules/items/{rule_id}",
+    }.issubset(checked_paths)
+
+
+def test_rules_concurrent_writes_are_thread_safe(client: TestClient) -> None:
+    total_rules = 20
+
+    def _create_rule(idx: int) -> str:
+        item = RuleItemSchema(
+            id=f"concurrent_rule_{idx}",
+            type=RuleTypeEnum.POINT,
+            time="08:00:00",
+            action=RuleActionSchema(device="Lamp1", command={"command": "ON"}),
+        )
+        created = rules_router.add_rule_item(item)
+        return created.id
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        created_ids = list(pool.map(_create_rule, range(total_rules)))
+
+    assert len(created_ids) == total_rules
+
+    resp = client.get("/api/v1/rules")
+    assert resp.status_code == 200
+    saved_ids = {item["id"] for item in resp.json()["rules"]}
+    assert saved_ids == {f"concurrent_rule_{idx}" for idx in range(total_rules)}

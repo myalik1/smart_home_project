@@ -65,6 +65,7 @@ private:
 
     static QString inferDeviceType(const QString &deviceName,
                                    const QVector<smarthome::net::DeviceTelemetry> &history);
+    static QString formatStateSummary(const smarthome::net::DeviceTelemetry &item);
     static QString formatMetricsSummary(const smarthome::net::DeviceTelemetry &item);
     static QString formatTimestamp(const smarthome::net::DeviceTelemetry &item);
 

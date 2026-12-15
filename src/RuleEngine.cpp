@@ -18,6 +18,18 @@ DeviceManager* RuleEngine::getDeviceManager() const {
     return deviceManager_;
 }
 
+void RuleEngine::bindTimerCallback(const std::shared_ptr<ITimer>& timer) {
+    if (auto oneShot = std::dynamic_pointer_cast<OneShotTimer>(timer)) {
+        oneShot->setCallback([this](const std::string& timerId, const RuleAction& action) {
+            this->executeAction(timerId, action);
+        });
+    } else if (auto interval = std::dynamic_pointer_cast<IntervalTimer>(timer)) {
+        interval->setCallback([this](const std::string& timerId, const RuleAction& action) {
+            this->executeAction(timerId, action);
+        });
+    }
+}
+
 bool RuleEngine::addTimer(std::shared_ptr<ITimer> timer) {
     if (!timer) {
         return false;
@@ -28,21 +40,7 @@ bool RuleEngine::addTimer(std::shared_ptr<ITimer> timer) {
         return false;
     }
 
-    // Bind callback if it's a OneShotTimer
-    auto oneShot = std::dynamic_pointer_cast<OneShotTimer>(timer);
-    if (oneShot) {
-        oneShot->setCallback([this](const std::string& timerId, const RuleAction& action) {
-            this->executeAction(timerId, action);
-        });
-    }
-
-    // Bind callback if it's an IntervalTimer
-    auto interval = std::dynamic_pointer_cast<IntervalTimer>(timer);
-    if (interval) {
-        interval->setCallback([this](const std::string& timerId, const RuleAction& action) {
-            this->executeAction(timerId, action);
-        });
-    }
+    bindTimerCallback(timer);
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (timers_.find(id) != timers_.end()) {
@@ -200,6 +198,23 @@ std::vector<std::shared_ptr<ITimer>> RuleEngine::getAllTimers() const {
 void RuleEngine::clearTimers() {
     std::lock_guard<std::mutex> lock(mutex_);
     timers_.clear();
+}
+
+void RuleEngine::replaceTimers(const std::vector<std::shared_ptr<ITimer>>& newTimers) {
+    std::unordered_map<std::string, std::shared_ptr<ITimer>> newMap;
+    newMap.reserve(newTimers.size());
+    for (const auto& timer : newTimers) {
+        if (!timer || timer->getId().empty()) {
+            continue;
+        }
+        bindTimerCallback(timer);
+        newMap.emplace(timer->getId(), timer);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        timers_.swap(newMap);
+    }
 }
 
 void RuleEngine::tick(const std::chrono::system_clock::time_point& now) {

@@ -2,6 +2,7 @@
 #include "../include/json.hpp"
 #include <iostream>
 #include <algorithm>
+#include <cctype>
 
 using json = nlohmann::json;
 
@@ -15,6 +16,16 @@ void DeviceManager::setMqttClient(IMqttClient* client) {
     if (mqttClient_) {
         for (const auto& [name, device] : devices_) {
             setupDeviceSubscriptions(device);
+        }
+
+        if (wildcardCollectionEnabled_ && !wildcardTopic_.empty()) {
+            mqttClient_->subscribe(wildcardTopic_, [this](const std::string& topic, const std::string& payload) {
+                this->handleIncomingMessage(topic, payload);
+            });
+        } else {
+            for (const auto& [name, baseTopic] : externalDeviceTopics_) {
+                setupExternalDeviceSubscription(baseTopic);
+            }
         }
     }
 }
@@ -38,6 +49,16 @@ bool DeviceManager::registerDevice(std::shared_ptr<SmartDevice> device) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (devices_.find(name) != devices_.end()) {
             return false;
+        }
+
+        // If previously registered as an external route, promote it to a local device
+        auto itExt = externalDeviceTopics_.find(name);
+        if (itExt != externalDeviceTopics_.end()) {
+            auto itState = stateTopicToNameMap_.find(itExt->second);
+            if (itState != stateTopicToNameMap_.end() && itState->second == name) {
+                stateTopicToNameMap_.erase(itState);
+            }
+            externalDeviceTopics_.erase(itExt);
         }
 
         devices_[name] = device;
@@ -73,9 +94,100 @@ bool DeviceManager::unregisterDevice(const std::string& deviceName) {
     latestStates_.erase(deviceName);
     latestTelemetry_.erase(deviceName);
     lastSeenTime_.erase(deviceName);
+    lastSavedPayloadByDevice_.erase(deviceName);
     devices_.erase(it);
 
     return true;
+}
+
+bool DeviceManager::registerExternalDevice(const std::string& deviceName, const std::string& baseTopic) {
+    if (deviceName.empty()) {
+        return false;
+    }
+
+    const std::string normalizedTopic = normalizeBaseTopic(baseTopic);
+    if (normalizedTopic.empty()) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    // Local devices always take priority over external routes
+    if (devices_.find(deviceName) != devices_.end()) {
+        return false;
+    }
+
+    // Do not hijack a state topic belonging to a registered local device
+    auto itStateOwner = stateTopicToNameMap_.find(normalizedTopic);
+    if (itStateOwner != stateTopicToNameMap_.end() &&
+        devices_.find(itStateOwner->second) != devices_.end()) {
+        return false;
+    }
+
+    auto itExt = externalDeviceTopics_.find(deviceName);
+    if (itExt != externalDeviceTopics_.end() && itExt->second != normalizedTopic) {
+        auto itOldState = stateTopicToNameMap_.find(itExt->second);
+        if (itOldState != stateTopicToNameMap_.end() && itOldState->second == deviceName) {
+            stateTopicToNameMap_.erase(itOldState);
+        }
+    }
+
+    externalDeviceTopics_[deviceName] = normalizedTopic;
+    stateTopicToNameMap_[normalizedTopic] = deviceName;
+
+    if (mqttClient_ && !wildcardCollectionEnabled_) {
+        setupExternalDeviceSubscription(normalizedTopic);
+    }
+
+    return true;
+}
+
+bool DeviceManager::unregisterExternalDevice(const std::string& deviceName) {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    auto it = externalDeviceTopics_.find(deviceName);
+    if (it == externalDeviceTopics_.end()) {
+        return false;
+    }
+
+    auto itState = stateTopicToNameMap_.find(it->second);
+    if (itState != stateTopicToNameMap_.end() && itState->second == deviceName) {
+        stateTopicToNameMap_.erase(itState);
+    }
+
+    latestStates_.erase(deviceName);
+    latestTelemetry_.erase(deviceName);
+    lastSeenTime_.erase(deviceName);
+    lastSavedPayloadByDevice_.erase(deviceName);
+    externalDeviceTopics_.erase(it);
+
+    return true;
+}
+
+bool DeviceManager::hasExternalDevice(const std::string& deviceName) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return externalDeviceTopics_.find(deviceName) != externalDeviceTopics_.end();
+}
+
+std::unordered_map<std::string, std::string> DeviceManager::getExternalDevices() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return externalDeviceTopics_;
+}
+
+std::string DeviceManager::getDeviceTopic(const std::string& deviceName) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    auto it = devices_.find(deviceName);
+    if (it != devices_.end()) {
+        return it->second->getTopic();
+    }
+
+    auto itExt = externalDeviceTopics_.find(deviceName);
+    if (itExt != externalDeviceTopics_.end()) {
+        return itExt->second;
+    }
+
+    return "";
 }
 
 bool DeviceManager::hasDevice(const std::string& deviceName) const {
@@ -133,11 +245,16 @@ bool DeviceManager::sendCommand(const std::string& deviceName, const std::string
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = devices_.find(deviceName);
-        if (it == devices_.end()) {
-            return false;
+        if (it != devices_.end()) {
+            cmdTopic = it->second->getTopic() + "/set";
+        } else {
+            auto itExt = externalDeviceTopics_.find(deviceName);
+            if (itExt == externalDeviceTopics_.end()) {
+                return false;
+            }
+            cmdTopic = itExt->second + "/set";
         }
 
-        cmdTopic = it->second->getTopic() + "/set";
         client = mqttClient_;
     }
 
@@ -276,6 +393,7 @@ bool DeviceManager::attachStorage(std::shared_ptr<IStorage> storage) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         historyManager_ = historyMgr;
+        lastSavedPayloadByDevice_.clear();
     }
     return true;
 }
@@ -370,22 +488,40 @@ bool DeviceManager::parseTelemetry(const std::string& payload, DeviceTelemetry& 
             outTelemetry.brightness = j["brightness"].get<int>();
             outTelemetry.numericMetrics["brightness"] = outTelemetry.brightness;
         }
-        if (j.contains("valveLevel") && j["valveLevel"].is_number()) {
+
+        const bool hasValveLevel = j.contains("valveLevel") && j["valveLevel"].is_number();
+        const bool hasTargetValveLevel = j.contains("targetValveLevel") && j["targetValveLevel"].is_number();
+        const bool hasCurrentValveLevel = j.contains("currentValveLevel") && j["currentValveLevel"].is_number();
+
+        if (hasValveLevel) {
             outTelemetry.valveLevel = j["valveLevel"].get<int>();
-            outTelemetry.numericMetrics["valveLevel"] = outTelemetry.valveLevel;
-            outTelemetry.targetValveLevel = outTelemetry.valveLevel;
-            outTelemetry.currentValveLevel = outTelemetry.valveLevel;
         }
-        if (j.contains("targetValveLevel") && j["targetValveLevel"].is_number()) {
+        if (hasTargetValveLevel) {
             outTelemetry.targetValveLevel = j["targetValveLevel"].get<int>();
-            outTelemetry.numericMetrics["targetValveLevel"] = outTelemetry.targetValveLevel;
-            if (outTelemetry.valveLevel == 0) outTelemetry.valveLevel = outTelemetry.targetValveLevel;
         }
-        if (j.contains("currentValveLevel") && j["currentValveLevel"].is_number()) {
+        if (hasCurrentValveLevel) {
             outTelemetry.currentValveLevel = j["currentValveLevel"].get<int>();
-            outTelemetry.numericMetrics["currentValveLevel"] = outTelemetry.currentValveLevel;
-            if (outTelemetry.valveLevel == 0) outTelemetry.valveLevel = outTelemetry.currentValveLevel;
         }
+
+        if (hasValveLevel) {
+            if (!hasCurrentValveLevel) {
+                outTelemetry.currentValveLevel = outTelemetry.valveLevel;
+            }
+            if (!hasTargetValveLevel) {
+                outTelemetry.targetValveLevel = outTelemetry.valveLevel;
+            }
+        } else if (hasCurrentValveLevel) {
+            outTelemetry.valveLevel = outTelemetry.currentValveLevel;
+        } else if (hasTargetValveLevel) {
+            outTelemetry.valveLevel = outTelemetry.targetValveLevel;
+        }
+
+        if (hasValveLevel || hasCurrentValveLevel || hasTargetValveLevel) {
+            outTelemetry.numericMetrics["valveLevel"] = outTelemetry.valveLevel;
+            outTelemetry.numericMetrics["currentValveLevel"] = outTelemetry.currentValveLevel;
+            outTelemetry.numericMetrics["targetValveLevel"] = outTelemetry.targetValveLevel;
+        }
+
         if (j.contains("mode") && j["mode"].is_string()) {
             outTelemetry.mode = j["mode"].get<std::string>();
             outTelemetry.stringMetrics["mode"] = outTelemetry.mode;
@@ -415,6 +551,7 @@ void DeviceManager::handleIncomingMessage(const std::string& topic, const std::s
     std::string matchedDeviceName;
     DeviceTelemetry parsedTelemetry;
     bool hasValidTelemetry = false;
+    bool shouldSaveToHistory = false;
 
     std::vector<StateListener> stateListenersCopy;
     std::vector<TelemetryListener> telemetryListenersCopy;
@@ -459,6 +596,29 @@ void DeviceManager::handleIncomingMessage(const std::string& topic, const std::s
                     latestTelemetry_[devName] = parsedTelemetry;
                     lastSeenTime_[devName] = parsedTelemetry.timestamp;
                     matchedDeviceName = devName;
+
+                    if (historyManager_) {
+                        auto itSaved = lastSavedPayloadByDevice_.find(devName);
+                        if (itSaved == lastSavedPayloadByDevice_.end() || itSaved->second != payload) {
+                            shouldSaveToHistory = true;
+                        }
+                    }
+
+                    // Auto-discover or update external device route if not a local device
+                    if (devices_.find(devName) == devices_.end()) {
+                        const std::string normalizedTopic = normalizeBaseTopic(topic);
+                        if (!normalizedTopic.empty()) {
+                            auto itExt = externalDeviceTopics_.find(devName);
+                            if (itExt != externalDeviceTopics_.end() && itExt->second != normalizedTopic) {
+                                auto itOldState = stateTopicToNameMap_.find(itExt->second);
+                                if (itOldState != stateTopicToNameMap_.end() && itOldState->second == devName) {
+                                    stateTopicToNameMap_.erase(itOldState);
+                                }
+                            }
+                            externalDeviceTopics_[devName] = normalizedTopic;
+                            stateTopicToNameMap_[normalizedTopic] = devName;
+                        }
+                    }
                 }
             } else if (!matchedDeviceName.empty()) {
                 latestStates_[matchedDeviceName] = payload;
@@ -482,8 +642,11 @@ void DeviceManager::handleIncomingMessage(const std::string& topic, const std::s
         }
 
         if (hasValidTelemetry) {
-            if (historyMgrCopy) {
-                historyMgrCopy->saveTelemetry(parsedTelemetry);
+            if (historyMgrCopy && shouldSaveToHistory) {
+                if (historyMgrCopy->saveTelemetry(parsedTelemetry)) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    lastSavedPayloadByDevice_[matchedDeviceName] = payload;
+                }
             }
 
             for (const auto& listener : telemetryListenersCopy) {
@@ -514,4 +677,41 @@ void DeviceManager::setupDeviceSubscriptions(const std::shared_ptr<SmartDevice>&
             this->handleIncomingMessage(topic, payload);
         });
     }
+}
+
+void DeviceManager::setupExternalDeviceSubscription(const std::string& baseTopic) {
+    if (!mqttClient_ || baseTopic.empty()) {
+        return;
+    }
+
+    mqttClient_->subscribe(baseTopic, [this](const std::string& topic, const std::string& payload) {
+        this->handleIncomingMessage(topic, payload);
+    });
+}
+
+std::string DeviceManager::normalizeBaseTopic(const std::string& topic) {
+    size_t start = 0;
+    while (start < topic.size() && std::isspace(static_cast<unsigned char>(topic[start]))) {
+        ++start;
+    }
+    size_t end = topic.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(topic[end - 1]))) {
+        --end;
+    }
+
+    std::string result = topic.substr(start, end - start);
+
+    while (!result.empty() && result.back() == '/') {
+        result.pop_back();
+    }
+
+    if (result.size() >= 4 && result.compare(result.size() - 4, 4, "/set") == 0) {
+        result.erase(result.size() - 4);
+    }
+
+    while (!result.empty() && result.back() == '/') {
+        result.pop_back();
+    }
+
+    return result;
 }

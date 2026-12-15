@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <thread>
 
 #include "../include/DeviceManager.h"
 #include "../include/SmartLamp.h"
@@ -325,4 +326,235 @@ TEST_F(DeviceManagerTest, WildcardAndDirectSubscriptionDoesNotDuplicateTelemetry
 
     auto history = manager->getDeviceHistory("Lamp1");
     EXPECT_EQ(history.size(), 1u);
+}
+
+TEST_F(DeviceManagerTest, RegistersExternalDeviceRoutesCommandsWithoutSetSubscription) {
+    EXPECT_TRUE(manager->registerExternalDevice("ExtLamp", "home/ext_lamp/"));
+    EXPECT_TRUE(manager->hasExternalDevice("ExtLamp"));
+    EXPECT_FALSE(manager->hasDevice("ExtLamp"));
+    EXPECT_EQ(manager->getDeviceCount(), 0u);
+    EXPECT_EQ(manager->getDeviceTopic("ExtLamp"), "home/ext_lamp");
+
+    EXPECT_TRUE(mockClient.isSubscribed("home/ext_lamp"));
+    EXPECT_FALSE(mockClient.isSubscribed("home/ext_lamp/set"));
+
+    EXPECT_TRUE(manager->sendCommand("ExtLamp", R"({"command": "ON"})"));
+    EXPECT_EQ(mockClient.lastTopic, "home/ext_lamp/set");
+    EXPECT_EQ(mockClient.lastMessage, R"({"command": "ON"})");
+}
+
+TEST_F(DeviceManagerTest, ExternalDeviceNormalizesSetSuffixAndUpdatesTopicOnReRegister) {
+    EXPECT_FALSE(manager->registerExternalDevice("", "home/lamp1"));
+    EXPECT_FALSE(manager->registerExternalDevice("ExtRad", ""));
+    EXPECT_FALSE(manager->registerExternalDevice("ExtRad", "/set"));
+
+    EXPECT_TRUE(manager->registerExternalDevice("ExtRad", "home/rad_old/set"));
+    EXPECT_EQ(manager->getDeviceTopic("ExtRad"), "home/rad_old");
+
+    EXPECT_TRUE(manager->registerExternalDevice("ExtRad", "home/radiator1"));
+    EXPECT_EQ(manager->getDeviceTopic("ExtRad"), "home/radiator1");
+    EXPECT_TRUE(mockClient.isSubscribed("home/radiator1"));
+    EXPECT_FALSE(mockClient.isSubscribed("home/radiator1/set"));
+
+    EXPECT_TRUE(manager->sendCommand("ExtRad", R"({"command": "SET_VALVE_LEVEL", "value": 40})"));
+    EXPECT_EQ(mockClient.lastTopic, "home/radiator1/set");
+    EXPECT_EQ(mockClient.lastMessage, R"({"command": "SET_VALVE_LEVEL", "value": 40})");
+}
+
+TEST_F(DeviceManagerTest, ExternalDeviceRespectsLocalDevicePriorityAndPromotion) {
+    ASSERT_TRUE(manager->registerDevice(lamp));
+    EXPECT_FALSE(manager->registerExternalDevice("Lamp1", "home/other_lamp"));
+    EXPECT_FALSE(manager->registerExternalDevice("OtherLamp", "home/lamp1"));
+
+    EXPECT_TRUE(manager->registerExternalDevice("Plug1", "home/plug_external"));
+    EXPECT_TRUE(manager->hasExternalDevice("Plug1"));
+    EXPECT_EQ(manager->getDeviceTopic("Plug1"), "home/plug_external");
+
+    EXPECT_TRUE(manager->registerDevice(plug));
+    EXPECT_TRUE(manager->hasDevice("Plug1"));
+    EXPECT_FALSE(manager->hasExternalDevice("Plug1"));
+    EXPECT_EQ(manager->getDeviceTopic("Plug1"), "home/plug1");
+}
+
+TEST_F(DeviceManagerTest, UnregisterExternalDeviceRemovesRouteAndCachedState) {
+    ASSERT_TRUE(manager->registerExternalDevice("ExtPlug", "home/plug1"));
+    mockClient.simulateIncomingMessage(
+        "home/plug1",
+        R"({"deviceName":"ExtPlug","deviceType":"Plug","isOn":true,"currentPower":120.0})");
+    ASSERT_TRUE(manager->getTelemetry("ExtPlug").has_value());
+
+    EXPECT_TRUE(manager->unregisterExternalDevice("ExtPlug"));
+    EXPECT_FALSE(manager->hasExternalDevice("ExtPlug"));
+    EXPECT_FALSE(manager->unregisterExternalDevice("ExtPlug"));
+    EXPECT_FALSE(manager->getTelemetry("ExtPlug").has_value());
+    EXPECT_FALSE(manager->sendCommand("ExtPlug", R"({"command": "OFF"})"));
+}
+
+TEST_F(DeviceManagerTest, AutoDiscoversAndUpdatesExternalDeviceRouteFromTelemetry) {
+    manager->enableWildcardCollection("home/#");
+
+    mockClient.simulateIncomingMessage(
+        "home/therm1",
+        R"({"deviceName":"Therm1","deviceType":"Thermostat","currentTemperature":21.0,"mode":"HEAT"})");
+
+    EXPECT_TRUE(manager->hasExternalDevice("Therm1"));
+    EXPECT_EQ(manager->getDeviceTopic("Therm1"), "home/therm1");
+    EXPECT_TRUE(manager->sendCommand("Therm1", R"({"command": "SET_TEMPERATURE", "value": 23.0})"));
+    EXPECT_EQ(mockClient.lastTopic, "home/therm1/set");
+
+    mockClient.simulateIncomingMessage(
+        "home/therm1_moved",
+        R"({"deviceName":"Therm1","deviceType":"Thermostat","currentTemperature":21.5,"mode":"HEAT"})");
+
+    EXPECT_EQ(manager->getDeviceTopic("Therm1"), "home/therm1_moved");
+    EXPECT_TRUE(manager->sendCommand("Therm1", R"({"command": "SET_MODE", "mode": "OFF"})"));
+    EXPECT_EQ(mockClient.lastTopic, "home/therm1_moved/set");
+}
+
+TEST_F(DeviceManagerTest, LateClientAttachmentSubscribesExternalStateTopicsOnly) {
+    DeviceManager lateManager(nullptr);
+    EXPECT_TRUE(lateManager.registerExternalDevice("ExtHygro", "home/hygro1"));
+
+    lateManager.setMqttClient(&mockClient);
+
+    EXPECT_TRUE(mockClient.isSubscribed("home/hygro1"));
+    EXPECT_FALSE(mockClient.isSubscribed("home/hygro1/set"));
+}
+
+TEST_F(DeviceManagerTest, UnchangedHeartbeatRefreshesLastSeenWithoutDuplicatingHistory) {
+    auto storage = std::make_shared<SQLiteStorage>();
+    ASSERT_TRUE(storage->open(":memory:"));
+    ASSERT_TRUE(manager->attachStorage(storage));
+    manager->enableWildcardCollection("home/#");
+
+    const std::string steadyState =
+        R"({"deviceName":"Lamp1","deviceType":"Lamp","isOn":false,"brightness":100})";
+    const std::string changedState =
+        R"({"deviceName":"Lamp1","deviceType":"Lamp","isOn":true,"brightness":60})";
+
+    // 1. First telemetry packet -> saved to SQLite
+    mockClient.simulateIncomingMessage("home/lamp1", steadyState);
+    ASSERT_EQ(manager->getDeviceHistory("Lamp1").size(), 1u);
+    const auto firstSeen = manager->getLastSeenTime("Lamp1");
+
+    // Wait past the 100ms deduplication window and send identical heartbeat
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    mockClient.simulateIncomingMessage("home/lamp1", steadyState);
+
+    EXPECT_TRUE(manager->isSimulatorActive("Lamp1", 5));
+    EXPECT_GT(manager->getLastSeenTime("Lamp1"), firstSeen);
+    // Unchanged state must NOT create a duplicate row in SQLite
+    EXPECT_EQ(manager->getDeviceHistory("Lamp1").size(), 1u);
+
+    // 2. Changed state -> immediately persisted to SQLite
+    mockClient.simulateIncomingMessage("home/lamp1", changedState);
+    EXPECT_EQ(manager->getDeviceHistory("Lamp1").size(), 2u);
+
+    // 3. Returning to the previous state later -> persisted again because state changed
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    mockClient.simulateIncomingMessage("home/lamp1", steadyState);
+    EXPECT_EQ(manager->getDeviceHistory("Lamp1").size(), 3u);
+}
+
+TEST_F(DeviceManagerTest, AttachingNewStorageResetsSavedPayloadDeduplication) {
+    auto storage1 = std::make_shared<SQLiteStorage>();
+    ASSERT_TRUE(storage1->open(":memory:"));
+    ASSERT_TRUE(manager->attachStorage(storage1));
+    manager->enableWildcardCollection("home/#");
+
+    const std::string payload =
+        R"({"deviceName":"Lamp1","deviceType":"Lamp","isOn":true,"brightness":80})";
+
+    mockClient.simulateIncomingMessage("home/lamp1", payload);
+    EXPECT_EQ(manager->getDeviceHistory("Lamp1").size(), 1u);
+
+    auto storage2 = std::make_shared<SQLiteStorage>();
+    ASSERT_TRUE(storage2->open(":memory:"));
+    ASSERT_TRUE(manager->attachStorage(storage2));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    mockClient.simulateIncomingMessage("home/lamp1", payload);
+    EXPECT_EQ(manager->getDeviceHistory("Lamp1").size(), 1u);
+}
+
+TEST_F(DeviceManagerTest, NormalizesRadiatorValveLevelsConsistentlyWithGateway) {
+    manager->enableWildcardCollection("home/#");
+
+    // 1. Both current and target (typical SmartRadiator payload) -> valveLevel tracks currentValveLevel
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"targetValveLevel":80,"currentValveLevel":30})");
+    auto t1 = manager->getTelemetry("Rad1");
+    ASSERT_TRUE(t1.has_value());
+    EXPECT_EQ(t1->valveLevel, 30);
+    EXPECT_EQ(t1->currentValveLevel, 30);
+    EXPECT_EQ(t1->targetValveLevel, 80);
+    EXPECT_DOUBLE_EQ(t1->getMetric("valveLevel"), 30.0);
+
+    // 2. Explicit currentValveLevel == 0 with non-zero targetValveLevel -> valveLevel stays 0
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"targetValveLevel":80,"currentValveLevel":0})");
+    auto t2 = manager->getTelemetry("Rad1");
+    ASSERT_TRUE(t2.has_value());
+    EXPECT_EQ(t2->valveLevel, 0);
+    EXPECT_EQ(t2->currentValveLevel, 0);
+    EXPECT_EQ(t2->targetValveLevel, 80);
+
+    // 3. Only targetValveLevel present -> valveLevel falls back to targetValveLevel
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"targetValveLevel":75})");
+    auto t3 = manager->getTelemetry("Rad1");
+    ASSERT_TRUE(t3.has_value());
+    EXPECT_EQ(t3->valveLevel, 75);
+    EXPECT_EQ(t3->currentValveLevel, 0);
+    EXPECT_EQ(t3->targetValveLevel, 75);
+
+    // 4. Legacy valveLevel only -> fills missing currentValveLevel and targetValveLevel
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"valveLevel":65})");
+    auto t4 = manager->getTelemetry("Rad1");
+    ASSERT_TRUE(t4.has_value());
+    EXPECT_EQ(t4->valveLevel, 65);
+    EXPECT_EQ(t4->currentValveLevel, 65);
+    EXPECT_EQ(t4->targetValveLevel, 65);
+
+    // 5. Legacy valveLevel + explicit currentValveLevel == 0 -> preserves explicit 0, fills missing target
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"valveLevel":65,"currentValveLevel":0})");
+    auto t5 = manager->getTelemetry("Rad1");
+    ASSERT_TRUE(t5.has_value());
+    EXPECT_EQ(t5->valveLevel, 65);
+    EXPECT_EQ(t5->currentValveLevel, 0);
+    EXPECT_EQ(t5->targetValveLevel, 65);
+
+    // 6. All three explicitly provided (including valveLevel == 0) -> preserves all explicit values
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"valveLevel":0,"currentValveLevel":25,"targetValveLevel":75})");
+    auto t6 = manager->getTelemetry("Rad1");
+    ASSERT_TRUE(t6.has_value());
+    EXPECT_EQ(t6->valveLevel, 0);
+    EXPECT_EQ(t6->currentValveLevel, 25);
+    EXPECT_EQ(t6->targetValveLevel, 75);
+}
+
+TEST_F(DeviceManagerTest, PersistsNormalizedValveLevelsToSqlite) {
+    auto storage = std::make_shared<SQLiteStorage>();
+    ASSERT_TRUE(storage->open(":memory:"));
+    ASSERT_TRUE(manager->attachStorage(storage));
+    manager->enableWildcardCollection("home/#");
+
+    mockClient.simulateIncomingMessage(
+        "home/radiator1",
+        R"({"deviceName":"Rad1","deviceType":"Radiator","isOn":true,"targetValveLevel":80,"currentValveLevel":30})");
+
+    auto history = manager->getDeviceHistory("Rad1", 10);
+    ASSERT_EQ(history.size(), 1u);
+    EXPECT_EQ(history[0].valveLevel, 30);
+    EXPECT_EQ(history[0].currentValveLevel, 30);
+    EXPECT_EQ(history[0].targetValveLevel, 80);
 }

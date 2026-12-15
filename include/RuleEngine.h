@@ -80,6 +80,7 @@ public:
     size_t getTimerCount() const;
     std::vector<std::shared_ptr<ITimer>> getAllTimers() const;
     void clearTimers();
+    void replaceTimers(const std::vector<std::shared_ptr<ITimer>>& newTimers);
 
     // Deterministic tick method (crucial for unit tests and step-by-step simulations)
     void tick(const std::chrono::system_clock::time_point& now);
@@ -108,5 +109,6 @@ private:
     std::condition_variable cv_;
     std::mutex cvMutex_;
 
+    void bindTimerCallback(const std::shared_ptr<ITimer>& timer);
     void executeAction(const std::string& timerId, const RuleAction& action);
 };

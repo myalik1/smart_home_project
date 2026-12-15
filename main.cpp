@@ -1,60 +1,154 @@
-#include <iostream>
-#include <string>
-#include <thread>
-#include <chrono>
-#include "include/SmartLamp.h"
-#include "include/SmartThermostat.h"
-#include "include/SmartPlug.h"
-#include "include/SmartHygrometer.h"
-#include "include/SmartRadiator.h"
-#include "include/MqttMessageSender.h"
 #include "include/DeviceManager.h"
+#include "include/MqttMessageSender.h"
+#include "include/RuleConfigParser.h"
+#include "include/RuleEngine.h"
+#include "include/SQLiteStorage.h"
+
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <filesystem>
+#include <iostream>
 #include <memory>
+#include <string>
+#include <system_error>
+#include <thread>
+
+namespace {
+
+volatile std::sig_atomic_t g_stopRequested = 0;
+
+void handleSignal(int /*signal*/) {
+    g_stopRequested = 1;
+}
+
+} // namespace
 
 int main() {
+    std::signal(SIGINT, handleSignal);
+    std::signal(SIGTERM, handleSignal);
+
     const std::string BROKER = "tcp://localhost:1883";
     const std::string CLIENT_ID = "smart_home_app";
+    const std::string DB_PATH = "data/smart_home.db";
+    const std::string RULES_PATH = "data/rules.json";
+    const std::string WILDCARD_TOPIC = "home/#";
+    const std::string RULES_RELOAD_TOPIC = "home/system/rules/reload";
 
+    const std::filesystem::path dbParent = std::filesystem::path(DB_PATH).parent_path();
+    if (!dbParent.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(dbParent, ec);
+        if (ec) {
+            std::cerr << "[Hub ERROR] Failed to create database directory '"
+                      << dbParent.string() << "': " << ec.message() << std::endl;
+            return 1;
+        }
+    }
+
+    auto storage = std::make_shared<SQLiteStorage>();
+    if (!storage->open(DB_PATH)) {
+        std::cerr << "[Hub ERROR] Failed to open SQLite database '" << DB_PATH
+                  << "': " << storage->getLastError() << std::endl;
+        return 1;
+    }
+
+    std::atomic<bool> rulesReloadRequested{false};
     MqttMessageSender sender(BROKER, CLIENT_ID);
     DeviceManager manager(&sender);
 
-    auto lamp       = std::make_shared<SmartLamp>("Lamp1",             "LAMP-001",   "Lamp",       "home/lamp1");
-    auto thermostat = std::make_shared<SmartThermostat>("Thermostat1", "THERMO-001", "Thermostat", "home/thermostat1");
-    auto plug       = std::make_shared<SmartPlug>("Plug1",             "PLUG-001",   "Plug",       "home/plug1");
-    auto hygrometer = std::make_shared<SmartHygrometer>("Hygrometer1", "HYGRO-001",  "Hygrometer", "home/hygrometer1");
-    auto radiator   = std::make_shared<SmartRadiator>("Radiator1",     "RAD-001",    "Radiator",   "home/radiator1");
+    if (!manager.attachStorage(storage)) {
+        std::cerr << "[Hub ERROR] Failed to initialize telemetry schema in '"
+                  << DB_PATH << "': " << storage->getLastError() << std::endl;
+        storage->close();
+        return 1;
+    }
 
-    manager.registerDevice(lamp);
-    manager.registerDevice(thermostat);
-    manager.registerDevice(plug);
-    manager.registerDevice(hygrometer);
-    manager.registerDevice(radiator);
+    try {
+        sender.connect();
+    } catch (const std::exception& e) {
+        std::cerr << "[Hub ERROR] MQTT connection failed (" << BROKER
+                  << "): " << e.what() << std::endl;
+        storage->close();
+        return 1;
+    }
 
-    sender.connect();
+    // Subscribe after connecting so MQTT broker subscriptions activate immediately,
+    // without instantiating local SmartDevice objects.
+    manager.enableWildcardCollection(WILDCARD_TOPIC);
+    manager.registerExternalDevice("Lamp1", "home/lamp1");
+    manager.registerExternalDevice("Plug1", "home/plug1");
+    manager.registerExternalDevice("Rad1", "home/radiator1");
+    manager.registerExternalDevice("Therm1", "home/therm1");
+    manager.registerExternalDevice("Hygro1", "home/hygro1");
 
-    std::cout << "\n--- Публикую начальное состояние ---\n";
-    manager.publishAllStates();
+    RuleEngine ruleEngine(&manager);
+    ruleEngine.onActionExecuted([](const std::string& timerId, const RuleAction& action) {
+        const std::string target = !action.targetDevice.empty()
+            ? action.targetDevice
+            : action.targetTopic;
+        std::cout << "[RuleEngine] Executed '" << timerId << "' -> "
+                  << target << ": " << action.commandJson << std::endl;
+    });
 
-    std::cout << "\nВсе устройства готовы. Примеры команд:\n";
-    std::cout << "  Лампу включить:\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/lamp1/set -m '{\"command\": \"ON\"}'\n";
-    std::cout << "  Яркость 75%:\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/lamp1/set -m '{\"command\": \"SET_BRIGHTNESS\", \"value\": 75}'\n";
-    std::cout << "  Термостат на 25°C в режим HEAT:\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/thermostat1/set -m '{\"command\": \"SET_TEMPERATURE\", \"value\": 25}'\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/thermostat1/set -m '{\"command\": \"SET_MODE\", \"mode\": \"HEAT\"}'\n";
-    std::cout << "  Розетку включить:\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/plug1/set -m '{\"command\": \"ON\"}'\n";
-    std::cout << "  Влажность 65%:\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/hygrometer1/set -m '{\"command\": \"UPDATE_HUMIDITY\", \"value\": 65}'\n";
-    std::cout << "  Радиатор включить + целевая 23°C:\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/radiator1/set -m '{\"command\": \"ON\"}'\n";
-    std::cout << "    mosquitto_pub -h localhost -t home/radiator1/set -m '{\"command\": \"SET_VALVE_LEVEL\", \"value\": 50}'\n";
-    std::cout << "\nCtrl+C для выхода.\n" << std::endl;
+    sender.subscribe(RULES_RELOAD_TOPIC, [&rulesReloadRequested](const std::string&, const std::string&) {
+        rulesReloadRequested.store(true);
+    });
 
+    RuleFileReloader rulesReloader(RULES_PATH);
+    if (rulesReloader.loadInitial(ruleEngine)) {
+        if (rulesReloader.hasTrackedFile()) {
+            std::cout << "[Hub] Loaded " << rulesReloader.getLastLoadedCount()
+                      << " rule(s) from '" << RULES_PATH << "'" << std::endl;
+        } else {
+            std::cout << "[Hub] Rules file '" << RULES_PATH
+                      << "' not found; starting with 0 rules (watching for creation)" << std::endl;
+        }
+    } else {
+        std::cerr << "[Hub WARN] " << rulesReloader.getLastError()
+                  << " (continuing with 0 rules)" << std::endl;
+    }
 
-    std::this_thread::sleep_for(std::chrono::hours(24));
+    ruleEngine.start(std::chrono::milliseconds(500));
 
+    std::cout << "[SmartHomeApp Hub] Started."
+              << " MQTT=" << BROKER
+              << ", Subscription=" << WILDCARD_TOPIC
+              << ", ReloadTopic=" << RULES_RELOAD_TOPIC
+              << ", DB=" << DB_PATH
+              << ", Rules=" << ruleEngine.getTimerCount()
+              << " (Ctrl+C to exit)" << std::endl;
+
+    auto lastRulesCheck = std::chrono::steady_clock::now();
+    constexpr auto kRulesPollInterval = std::chrono::seconds(1);
+
+    while (!g_stopRequested) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+        const bool forceReload = rulesReloadRequested.exchange(false);
+        const auto now = std::chrono::steady_clock::now();
+        if (!forceReload && (now - lastRulesCheck) < kRulesPollInterval) {
+            continue;
+        }
+        lastRulesCheck = now;
+
+        const auto reloadResult = rulesReloader.checkAndReloadIfModified(ruleEngine, forceReload);
+        if (reloadResult == RuleFileReloader::ReloadResult::RELOADED) {
+            std::cout << "[Hub] Hot-reloaded " << rulesReloader.getLastLoadedCount()
+                      << " rule(s) from '" << RULES_PATH << "'" << std::endl;
+        } else if (reloadResult == RuleFileReloader::ReloadResult::CLEARED) {
+            std::cout << "[Hub] Rules file '" << RULES_PATH
+                      << "' removed; active rules cleared" << std::endl;
+        } else if (reloadResult == RuleFileReloader::ReloadResult::ERROR) {
+            std::cerr << "[Hub WARN] Hot-reload failed for '" << RULES_PATH
+                      << "': " << rulesReloader.getLastError()
+                      << " (keeping " << ruleEngine.getTimerCount() << " active rule(s))" << std::endl;
+        }
+    }
+
+    std::cout << "\n[SmartHomeApp Hub] Shutting down..." << std::endl;
+    ruleEngine.stop();
     sender.disconnect();
+    storage->close();
     return 0;
 }
