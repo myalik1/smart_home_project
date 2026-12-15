@@ -488,22 +488,40 @@ bool DeviceManager::parseTelemetry(const std::string& payload, DeviceTelemetry& 
             outTelemetry.brightness = j["brightness"].get<int>();
             outTelemetry.numericMetrics["brightness"] = outTelemetry.brightness;
         }
-        if (j.contains("valveLevel") && j["valveLevel"].is_number()) {
+
+        const bool hasValveLevel = j.contains("valveLevel") && j["valveLevel"].is_number();
+        const bool hasTargetValveLevel = j.contains("targetValveLevel") && j["targetValveLevel"].is_number();
+        const bool hasCurrentValveLevel = j.contains("currentValveLevel") && j["currentValveLevel"].is_number();
+
+        if (hasValveLevel) {
             outTelemetry.valveLevel = j["valveLevel"].get<int>();
-            outTelemetry.numericMetrics["valveLevel"] = outTelemetry.valveLevel;
-            outTelemetry.targetValveLevel = outTelemetry.valveLevel;
-            outTelemetry.currentValveLevel = outTelemetry.valveLevel;
         }
-        if (j.contains("targetValveLevel") && j["targetValveLevel"].is_number()) {
+        if (hasTargetValveLevel) {
             outTelemetry.targetValveLevel = j["targetValveLevel"].get<int>();
-            outTelemetry.numericMetrics["targetValveLevel"] = outTelemetry.targetValveLevel;
-            if (outTelemetry.valveLevel == 0) outTelemetry.valveLevel = outTelemetry.targetValveLevel;
         }
-        if (j.contains("currentValveLevel") && j["currentValveLevel"].is_number()) {
+        if (hasCurrentValveLevel) {
             outTelemetry.currentValveLevel = j["currentValveLevel"].get<int>();
-            outTelemetry.numericMetrics["currentValveLevel"] = outTelemetry.currentValveLevel;
-            if (outTelemetry.valveLevel == 0) outTelemetry.valveLevel = outTelemetry.currentValveLevel;
         }
+
+        if (hasValveLevel) {
+            if (!hasCurrentValveLevel) {
+                outTelemetry.currentValveLevel = outTelemetry.valveLevel;
+            }
+            if (!hasTargetValveLevel) {
+                outTelemetry.targetValveLevel = outTelemetry.valveLevel;
+            }
+        } else if (hasCurrentValveLevel) {
+            outTelemetry.valveLevel = outTelemetry.currentValveLevel;
+        } else if (hasTargetValveLevel) {
+            outTelemetry.valveLevel = outTelemetry.targetValveLevel;
+        }
+
+        if (hasValveLevel || hasCurrentValveLevel || hasTargetValveLevel) {
+            outTelemetry.numericMetrics["valveLevel"] = outTelemetry.valveLevel;
+            outTelemetry.numericMetrics["currentValveLevel"] = outTelemetry.currentValveLevel;
+            outTelemetry.numericMetrics["targetValveLevel"] = outTelemetry.targetValveLevel;
+        }
+
         if (j.contains("mode") && j["mode"].is_string()) {
             outTelemetry.mode = j["mode"].get<std::string>();
             outTelemetry.stringMetrics["mode"] = outTelemetry.mode;
