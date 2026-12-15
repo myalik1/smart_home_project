@@ -7,6 +7,7 @@
 #include <QPair>
 #include <QUrl>
 
+class QButtonGroup;
 class QFrame;
 class QLabel;
 class QPushButton;
@@ -65,6 +66,7 @@ private slots:
     void onWsReconnecting(int attempt, int delayMs);
 
 private:
+    void setupSidebar();
     void setupAlertBanner();
     void setupDashboardTab();
     void setupAnalyticsTab();
@@ -85,6 +87,11 @@ private:
     smarthome::ui::AnalyticsWidget *analyticsWidget_;
     smarthome::ui::RulesAndSettingsWidget *rulesSettingsWidget_;
     QTimer *healthPollTimer_;
+
+    QButtonGroup *navGroup_ = nullptr;
+    QPushButton *navDashboardBtn_ = nullptr;
+    QPushButton *navAnalyticsBtn_ = nullptr;
+    QPushButton *navRulesBtn_ = nullptr;
 
     QFrame *alertBanner_;
     QLabel *alertLabel_;

@@ -10,7 +10,6 @@
 
 class QComboBox;
 class QDoubleSpinBox;
-class QGridLayout;
 class QLabel;
 class QPushButton;
 class QSlider;
@@ -64,12 +63,15 @@ private:
     void addPowerButtons();
     void addLevelSliderControl(const QString &labelText, const QString &commandName);
     void addThermostatControls();
+    void updateCardAppearance();
+    void updateIllustration();
 
     void clearLayout(class QLayout *layout);
     void dispatchLevelSliderCommand();
     void dispatchTargetTempCommand();
 
     static bool isActuatorType(const QString &deviceType);
+    static QString iconResourceForType(const QString &deviceType);
     static QVector<QPair<QString, QString>> extractProfileMetrics(
         const QString &deviceType,
         const smarthome::net::DeviceTelemetry &telemetry);
@@ -80,6 +82,7 @@ private:
     QString deviceType_;
     QString controlsBuiltForType_;
     bool isOnline_ = false;
+    bool isCardActive_ = false;
     bool updatingControls_ = false;
     int debounceIntervalMs_ = 250;
     qint64 lastOnlineActivityMs_ = 0;
@@ -88,8 +91,10 @@ private:
     QLabel *nameLabel_;
     QLabel *typeLabel_;
     QLabel *onlineBadgeLabel_;
+    QLabel *primaryMetricLabel_;
+    QLabel *secondaryMetricLabel_;
+    QLabel *illustrationLabel_;
     QLabel *updatedAtLabel_;
-    QGridLayout *metricsLayout_;
     QVBoxLayout *controlsLayout_;
 
     QPushButton *onButton_ = nullptr;
