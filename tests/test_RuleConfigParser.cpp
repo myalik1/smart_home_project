@@ -6,7 +6,10 @@
 #include "../include/SmartLamp.h"
 #include "MockMqttClient.h"
 
+#include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <system_error>
 
 class RuleConfigParserTest : public ::testing::Test {
 protected:
@@ -337,4 +340,271 @@ TEST_F(RuleConfigParserTest, SkipsPeriodicRulesWithNonPositiveIntervalsOrNegativ
     EXPECT_TRUE(parser.loadFromString(jsonConfig, *ruleEngine));
     EXPECT_EQ(parser.getLastLoadedCount(), 0u);
     EXPECT_EQ(ruleEngine->getTimerCount(), 0u);
+}
+
+TEST_F(RuleConfigParserTest, ReloadFromStringAtomicallyReplacesTimersAndPreservesOnInvalidJson) {
+    const std::string initialJson = R"({
+        "rules": [
+            {
+                "id": "r_initial",
+                "type": "periodic",
+                "intervalMs": 100,
+                "maxTicks": 2,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            }
+        ]
+    })";
+    ASSERT_TRUE(parser.loadFromString(initialJson, *ruleEngine));
+    EXPECT_EQ(ruleEngine->getTimerCount(), 1u);
+
+    // Partial or malformed JSON must NOT wipe existing active timers
+    EXPECT_FALSE(parser.reloadFromString("{broken json", *ruleEngine));
+    EXPECT_FALSE(parser.getLastError().empty());
+    EXPECT_EQ(ruleEngine->getTimerCount(), 1u);
+    EXPECT_TRUE(ruleEngine->hasTimer("r_initial"));
+
+    // Valid reload atomically replaces timers and rebinds callbacks to live RuleEngine
+    const std::string updatedJson = R"({
+        "rules": [
+            {
+                "id": "r_new_active",
+                "type": "periodic",
+                "intervalMs": 100,
+                "maxTicks": 1,
+                "action": {"device": "Lamp1", "command": {"command": "OFF"}}
+            },
+            {
+                "id": "r_new_disabled",
+                "type": "periodic",
+                "intervalMs": 100,
+                "enabled": false,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            }
+        ]
+    })";
+    ASSERT_TRUE(parser.reloadFromString(updatedJson, *ruleEngine)) << parser.getLastError();
+    EXPECT_EQ(ruleEngine->getTimerCount(), 2u);
+    EXPECT_FALSE(ruleEngine->hasTimer("r_initial"));
+    EXPECT_TRUE(ruleEngine->hasTimer("r_new_active"));
+    ASSERT_NE(ruleEngine->getTimer("r_new_disabled"), nullptr);
+    EXPECT_FALSE(ruleEngine->getTimer("r_new_disabled")->isEnabled());
+
+    const auto t0 = std::chrono::system_clock::now();
+    ruleEngine->tick(t0);
+    ruleEngine->tick(t0 + std::chrono::milliseconds(100));
+    ASSERT_EQ(mockClient.sentMessages.size(), 1u);
+    EXPECT_EQ(mockClient.sentMessages[0].topic, "home/lamp1/set");
+    EXPECT_EQ(mockClient.sentMessages[0].payload, R"({"command":"OFF"})");
+}
+
+TEST_F(RuleConfigParserTest, RuleFileReloaderDetectsCreationModificationPartialWriteAndDeletion) {
+    struct TempRulesFile {
+        std::filesystem::path path;
+        ~TempRulesFile() {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    };
+
+    const auto uniqueTicks = std::chrono::steady_clock::now().time_since_epoch().count();
+    TempRulesFile tempFile{
+        std::filesystem::temp_directory_path() /
+        ("smart_home_hot_reload_" + std::to_string(uniqueTicks) + ".json")
+    };
+    {
+        std::error_code ec;
+        std::filesystem::remove(tempFile.path, ec);
+    }
+
+    auto writeFile = [&](const std::string& content, int bumpSeconds) {
+        std::ofstream out(tempFile.path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
+        out << content;
+        out.close();
+
+        std::error_code ec;
+        const auto mtime = std::filesystem::last_write_time(tempFile.path, ec);
+        if (!ec && bumpSeconds != 0) {
+            std::filesystem::last_write_time(
+                tempFile.path, mtime + std::chrono::seconds(bumpSeconds), ec);
+        }
+    };
+
+    RuleFileReloader reloader(tempFile.path.string());
+
+    // 1. Starts cleanly when rules file does not exist yet
+    EXPECT_TRUE(reloader.loadInitial(*ruleEngine));
+    EXPECT_FALSE(reloader.hasTrackedFile());
+    EXPECT_EQ(ruleEngine->getTimerCount(), 0u);
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine), RuleFileReloader::ReloadResult::UNCHANGED);
+
+    // 2. File creation triggers hot-reload and routes new rule actions
+    writeFile(R"({
+        "rules": [
+            {
+                "id": "hot_rule_1",
+                "type": "periodic",
+                "intervalMs": 50,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            }
+        ]
+    })", 2);
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine), RuleFileReloader::ReloadResult::RELOADED);
+    EXPECT_EQ(reloader.getLastLoadedCount(), 1u);
+    EXPECT_TRUE(ruleEngine->hasTimer("hot_rule_1"));
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine), RuleFileReloader::ReloadResult::UNCHANGED);
+
+    const auto t0 = std::chrono::system_clock::now();
+    ruleEngine->tick(t0);
+    ruleEngine->tick(t0 + std::chrono::milliseconds(50));
+    ASSERT_EQ(mockClient.sentMessages.size(), 1u);
+    EXPECT_EQ(mockClient.sentMessages[0].payload, R"({"command":"ON"})");
+    mockClient.clear();
+
+    // 3. Partial/broken write logs error and preserves working hot_rule_1, then recovers when complete
+    writeFile("{ \"rules\": [", 4);
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine), RuleFileReloader::ReloadResult::ERROR);
+    EXPECT_FALSE(reloader.getLastError().empty());
+    EXPECT_TRUE(ruleEngine->hasTimer("hot_rule_1"));
+
+    // Completing the write with hot_rule_1 disabled + hot_rule_2 active replaces cleanly
+    writeFile(R"({
+        "rules": [
+            {
+                "id": "hot_rule_1",
+                "type": "periodic",
+                "intervalMs": 50,
+                "enabled": false,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            },
+            {
+                "id": "hot_rule_2",
+                "type": "periodic",
+                "intervalMs": 50,
+                "action": {"device": "Lamp1", "command": {"command": "OFF"}}
+            }
+        ]
+    })", 6);
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine), RuleFileReloader::ReloadResult::RELOADED);
+    EXPECT_EQ(reloader.getLastLoadedCount(), 2u);
+
+    const auto t1 = t0 + std::chrono::seconds(1);
+    ruleEngine->tick(t1);
+    ruleEngine->tick(t1 + std::chrono::milliseconds(50));
+    ASSERT_EQ(mockClient.sentMessages.size(), 1u);
+    EXPECT_EQ(mockClient.sentMessages[0].payload, R"({"command":"OFF"})");
+
+    // 4. Deleting the file clears active timers
+    std::error_code rmEc;
+    ASSERT_TRUE(std::filesystem::remove(tempFile.path, rmEc));
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine), RuleFileReloader::ReloadResult::CLEARED);
+    EXPECT_EQ(ruleEngine->getTimerCount(), 0u);
+    EXPECT_FALSE(reloader.hasTrackedFile());
+}
+
+TEST_F(RuleConfigParserTest, RuleFileReloaderStopsSpammingAfterThreeConsecutiveErrorsOnSameSnapshot) {
+    struct TempRulesFile {
+        std::filesystem::path path;
+        ~TempRulesFile() {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    };
+
+    const auto uniqueTicks = std::chrono::steady_clock::now().time_since_epoch().count();
+    TempRulesFile tempFile{
+        std::filesystem::temp_directory_path() /
+        ("smart_home_antispam_" + std::to_string(uniqueTicks) + ".json")
+    };
+
+    auto writeFile = [&](const std::string& content, int bumpSeconds) {
+        std::ofstream out(tempFile.path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
+        out << content;
+        out.close();
+
+        std::error_code ec;
+        const auto mtime = std::filesystem::last_write_time(tempFile.path, ec);
+        if (!ec && bumpSeconds != 0) {
+            std::filesystem::last_write_time(
+                tempFile.path, mtime + std::chrono::seconds(bumpSeconds), ec);
+        }
+    };
+
+    writeFile(R"({
+        "rules": [
+            {
+                "id": "initial_keep",
+                "type": "periodic",
+                "intervalMs": 100,
+                "action": {"device": "Lamp1", "command": {"command": "ON"}}
+            }
+        ]
+    })", 0);
+
+    RuleFileReloader reloader(tempFile.path.string());
+    ASSERT_TRUE(reloader.loadInitial(*ruleEngine));
+    ASSERT_TRUE(ruleEngine->hasTimer("initial_keep"));
+
+    // Overwrite with malformed JSON and call checkAndReloadIfModified 4 times without touching file
+    writeFile("{ broken json", 2);
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine), RuleFileReloader::ReloadResult::ERROR);
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine), RuleFileReloader::ReloadResult::ERROR);
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine), RuleFileReloader::ReloadResult::ERROR);
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine), RuleFileReloader::ReloadResult::UNCHANGED);
+    EXPECT_TRUE(ruleEngine->hasTimer("initial_keep"));
+
+    // Next valid change recovers cleanly
+    writeFile(R"({
+        "rules": [
+            {
+                "id": "recovered_rule",
+                "type": "periodic",
+                "intervalMs": 100,
+                "action": {"device": "Lamp1", "command": {"command": "OFF"}}
+            }
+        ]
+    })", 4);
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine), RuleFileReloader::ReloadResult::RELOADED);
+    EXPECT_FALSE(ruleEngine->hasTimer("initial_keep"));
+    EXPECT_TRUE(ruleEngine->hasTimer("recovered_rule"));
+}
+
+TEST_F(RuleConfigParserTest, RuleFileReloaderForceFlagReloadsEvenWhenMetadataUnchanged) {
+    struct TempRulesFile {
+        std::filesystem::path path;
+        ~TempRulesFile() {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    };
+
+    const auto uniqueTicks = std::chrono::steady_clock::now().time_since_epoch().count();
+    TempRulesFile tempFile{
+        std::filesystem::temp_directory_path() /
+        ("smart_home_force_reload_" + std::to_string(uniqueTicks) + ".json")
+    };
+
+    {
+        std::ofstream out(tempFile.path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
+        out << R"({
+            "rules": [
+                {
+                    "id": "force_rule",
+                    "type": "periodic",
+                    "intervalMs": 100,
+                    "action": {"device": "Lamp1", "command": {"command": "ON"}}
+                }
+            ]
+        })";
+    }
+
+    RuleFileReloader reloader(tempFile.path.string());
+    ASSERT_TRUE(reloader.loadInitial(*ruleEngine));
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine), RuleFileReloader::ReloadResult::UNCHANGED);
+
+    EXPECT_EQ(reloader.checkAndReloadIfModified(*ruleEngine, true), RuleFileReloader::ReloadResult::RELOADED);
+    EXPECT_EQ(reloader.getLastLoadedCount(), 1u);
+    EXPECT_TRUE(ruleEngine->hasTimer("force_rule"));
 }

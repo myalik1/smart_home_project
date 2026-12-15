@@ -6,6 +6,8 @@
 #include <iostream>
 #include <cstdio>
 #include <ctime>
+#include <system_error>
+#include <utility>
 
 using json = nlohmann::json;
 
@@ -34,6 +36,24 @@ bool RuleConfigParser::loadFromFile(const std::string& filePath, RuleEngine& eng
     std::stringstream buffer;
     buffer << file.rdbuf();
     return loadFromString(buffer.str(), engine);
+}
+
+bool RuleConfigParser::reloadFromFile(const std::string& filePath, RuleEngine& engine) {
+    RuleEngine stagingEngine(nullptr);
+    if (!loadFromFile(filePath, stagingEngine)) {
+        return false;
+    }
+    engine.replaceTimers(stagingEngine.getAllTimers());
+    return true;
+}
+
+bool RuleConfigParser::reloadFromString(const std::string& jsonContent, RuleEngine& engine) {
+    RuleEngine stagingEngine(nullptr);
+    if (!loadFromString(jsonContent, stagingEngine)) {
+        return false;
+    }
+    engine.replaceTimers(stagingEngine.getAllTimers());
+    return true;
 }
 
 bool RuleConfigParser::loadFromString(const std::string& jsonContent, RuleEngine& engine) {
@@ -402,4 +422,118 @@ bool RuleConfigParser::parseAction(const json& actionJson, RuleAction& outAction
     }
 
     return !outAction.targetDevice.empty() || !outAction.targetTopic.empty();
+}
+
+RuleFileReloader::RuleFileReloader(std::string filePath)
+    : filePath_(std::move(filePath)) {}
+
+bool RuleFileReloader::loadInitial(RuleEngine& engine) {
+    lastError_.clear();
+    hasFailedSnapshot_ = false;
+    failedRetryCount_ = 0;
+
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(filePath_, ec);
+    if (ec) {
+        lastError_ = "Failed to check rules file '" + filePath_ + "': " + ec.message();
+        return false;
+    }
+    if (!exists) {
+        hasFile_ = false;
+        lastLoadedCount_ = 0;
+        return true;
+    }
+
+    std::error_code mtimeEc;
+    const auto writeTime = std::filesystem::last_write_time(filePath_, mtimeEc);
+    std::error_code sizeEc;
+    const auto fileSize = std::filesystem::file_size(filePath_, sizeEc);
+
+    hasFile_ = true;
+    if (!mtimeEc) {
+        lastWriteTime_ = writeTime;
+    }
+    if (!sizeEc) {
+        lastFileSize_ = fileSize;
+    }
+
+    RuleConfigParser parser;
+    if (!parser.reloadFromFile(filePath_, engine)) {
+        lastError_ = parser.getLastError();
+        return false;
+    }
+
+    lastLoadedCount_ = parser.getLastLoadedCount();
+    return true;
+}
+
+RuleFileReloader::ReloadResult RuleFileReloader::checkAndReloadIfModified(RuleEngine& engine, bool force) {
+    lastError_.clear();
+
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(filePath_, ec);
+    if (ec) {
+        lastError_ = "Failed to stat rules file '" + filePath_ + "': " + ec.message();
+        return ReloadResult::ERROR;
+    }
+
+    if (!exists) {
+        if (hasFile_) {
+            engine.clearTimers();
+            hasFile_ = false;
+            lastLoadedCount_ = 0;
+            lastFileSize_ = 0;
+            hasFailedSnapshot_ = false;
+            failedRetryCount_ = 0;
+            return ReloadResult::CLEARED;
+        }
+        return ReloadResult::UNCHANGED;
+    }
+
+    std::error_code mtimeEc;
+    const auto writeTime = std::filesystem::last_write_time(filePath_, mtimeEc);
+    if (mtimeEc) {
+        lastError_ = "Failed to read modification time for '" + filePath_ + "': " + mtimeEc.message();
+        return ReloadResult::ERROR;
+    }
+
+    std::error_code sizeEc;
+    const auto fileSize = std::filesystem::file_size(filePath_, sizeEc);
+    const std::uintmax_t currentSize = sizeEc ? lastFileSize_ : fileSize;
+
+    const bool changed = !hasFile_ || writeTime != lastWriteTime_ || (!sizeEc && currentSize != lastFileSize_);
+    if (!changed && !force) {
+        return ReloadResult::UNCHANGED;
+    }
+
+    RuleConfigParser parser;
+    if (!parser.reloadFromFile(filePath_, engine)) {
+        lastError_ = parser.getLastError();
+        const bool sameFailedSnapshot = hasFailedSnapshot_ &&
+                                        writeTime == lastFailedWriteTime_ &&
+                                        currentSize == lastFailedFileSize_;
+        failedRetryCount_ = sameFailedSnapshot ? (failedRetryCount_ + 1) : 1;
+        hasFailedSnapshot_ = true;
+        lastFailedWriteTime_ = writeTime;
+        lastFailedFileSize_ = currentSize;
+
+        // Retry on the next couple of checks in case an external writer is still flushing the file;
+        // afterwards settle on the failing mtime/size until the file changes again to avoid log spam.
+        if (failedRetryCount_ >= 3) {
+            hasFile_ = true;
+            lastWriteTime_ = writeTime;
+            lastFileSize_ = currentSize;
+            hasFailedSnapshot_ = false;
+            failedRetryCount_ = 0;
+        }
+        return ReloadResult::ERROR;
+    }
+
+    hasFile_ = true;
+    lastWriteTime_ = writeTime;
+    lastFileSize_ = currentSize;
+    lastLoadedCount_ = parser.getLastLoadedCount();
+    hasFailedSnapshot_ = false;
+    failedRetryCount_ = 0;
+    return ReloadResult::RELOADED;
 }
