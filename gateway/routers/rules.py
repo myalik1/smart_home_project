@@ -48,7 +48,7 @@ def _save_rules_to_disk(config: RulesConfigSchema) -> None:
     response_model=RulesConfigSchema,
     summary="Получить текущую конфигурацию правил и таймеров",
 )
-async def get_rules_config() -> RulesConfigSchema:
+def get_rules_config() -> RulesConfigSchema:
     with _rules_file_lock:
         return _load_rules_from_disk()
 
@@ -58,7 +58,7 @@ async def get_rules_config() -> RulesConfigSchema:
     response_model=RulesConfigSchema,
     summary="Полностью перезаписать конфигурацию правил",
 )
-async def replace_rules_config(config: RulesConfigSchema) -> RulesConfigSchema:
+def replace_rules_config(config: RulesConfigSchema) -> RulesConfigSchema:
     seen_ids = set()
     for item in config.rules:
         if item.id in seen_ids:
@@ -79,7 +79,7 @@ async def replace_rules_config(config: RulesConfigSchema) -> RulesConfigSchema:
     status_code=status.HTTP_201_CREATED,
     summary="Добавить одно новое правило автоматизации",
 )
-async def add_rule_item(rule: RuleItemSchema) -> RuleItemSchema:
+def add_rule_item(rule: RuleItemSchema) -> RuleItemSchema:
     with _rules_file_lock:
         config = _load_rules_from_disk()
         if any(existing.id == rule.id for existing in config.rules):
@@ -97,7 +97,7 @@ async def add_rule_item(rule: RuleItemSchema) -> RuleItemSchema:
     response_model=RulesConfigSchema,
     summary="Удалить правило автоматизации по его ID",
 )
-async def delete_rule_item(rule_id: str) -> RulesConfigSchema:
+def delete_rule_item(rule_id: str) -> RulesConfigSchema:
     with _rules_file_lock:
         config = _load_rules_from_disk()
         initial_len = len(config.rules)
@@ -118,7 +118,7 @@ async def delete_rule_item(rule_id: str) -> RulesConfigSchema:
     response_model=RuleItemSchema,
     summary="Включить или выключить правило автоматизации по его ID",
 )
-async def toggle_rule_item(rule_id: str, body: RuleToggleRequest) -> RuleItemSchema:
+def toggle_rule_item(rule_id: str, body: RuleToggleRequest) -> RuleItemSchema:
     with _rules_file_lock:
         config = _load_rules_from_disk()
         for rule in config.rules:

@@ -12,7 +12,7 @@ router = APIRouter(prefix="/devices", tags=["Devices"])
     response_model=List[DeviceStatusResponse],
     summary="Получить список всех устройств и их текущие статусы",
 )
-async def get_all_devices() -> List[DeviceStatusResponse]:
+def get_all_devices() -> List[DeviceStatusResponse]:
     return mqtt_service.get_all_devices()
 
 
@@ -21,7 +21,7 @@ async def get_all_devices() -> List[DeviceStatusResponse]:
     response_model=DeviceStatusResponse,
     summary="Получить текущий статус конкретного устройства",
 )
-async def get_device_by_name(device_name: str) -> DeviceStatusResponse:
+def get_device_by_name(device_name: str) -> DeviceStatusResponse:
     device = mqtt_service.get_device(device_name)
     if device is None:
         raise HTTPException(
@@ -36,7 +36,7 @@ async def get_device_by_name(device_name: str) -> DeviceStatusResponse:
     response_model=CommandResponse,
     summary="Отправить команду управления устройству через MQTT",
 )
-async def send_device_command(device_name: str, command: CommandRequest) -> CommandResponse:
+def send_device_command(device_name: str, command: CommandRequest) -> CommandResponse:
     device = mqtt_service.get_device(device_name)
     if device is None:
         raise HTTPException(

@@ -1,6 +1,15 @@
+from concurrent.futures import ThreadPoolExecutor
+import inspect
+
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from gateway.main import app
 from gateway.mqtt_service import mqtt_service
+from gateway.routers import devices as devices_router
+from gateway.routers import history as history_router
+from gateway.routers import rules as rules_router
+from gateway.schemas import RuleActionSchema, RuleItemSchema, RuleTypeEnum
 
 
 def test_health_endpoint(client: TestClient) -> None:
@@ -157,3 +166,58 @@ def test_rules_schema_validation_on_post_endpoint(client: TestClient) -> None:
     norm_body = r_norm.json()
     assert norm_body["startAction"]["device"] is None
     assert norm_body["startAction"]["topic"] == "home/lamp1/set"
+
+def test_http_endpoints_are_synchronous() -> None:
+    http_routes = [
+        route
+        for route in (
+            *app.routes,
+            *devices_router.router.routes,
+            *history_router.router.routes,
+            *rules_router.router.routes,
+        )
+        if isinstance(route, APIRoute)
+    ]
+
+    for route in http_routes:
+        assert not inspect.iscoroutinefunction(route.endpoint), (
+            f"HTTP route {route.path} ({route.endpoint.__name__}) must be a sync def handler"
+        )
+
+    checked_paths = {route.path for route in http_routes}
+    assert {
+        "/health",
+        "/api/v1/health",
+        "/devices",
+        "/devices/{device_name}",
+        "/devices/{device_name}/command",
+        "/devices/{device_name}/history",
+        "/history",
+        "/rules",
+        "/rules/items",
+        "/rules/items/{rule_id}",
+    }.issubset(checked_paths)
+
+
+def test_rules_concurrent_writes_are_thread_safe(client: TestClient) -> None:
+    total_rules = 20
+
+    def _create_rule(idx: int) -> str:
+        item = RuleItemSchema(
+            id=f"concurrent_rule_{idx}",
+            type=RuleTypeEnum.POINT,
+            time="08:00:00",
+            action=RuleActionSchema(device="Lamp1", command={"command": "ON"}),
+        )
+        created = rules_router.add_rule_item(item)
+        return created.id
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        created_ids = list(pool.map(_create_rule, range(total_rules)))
+
+    assert len(created_ids) == total_rules
+
+    resp = client.get("/api/v1/rules")
+    assert resp.status_code == 200
+    saved_ids = {item["id"] for item in resp.json()["rules"]}
+    assert saved_ids == {f"concurrent_rule_{idx}" for idx in range(total_rules)}
