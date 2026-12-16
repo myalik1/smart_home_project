@@ -106,6 +106,7 @@ add_executable(smart_home_tests
     tests/test_CommandRouting.cpp
     tests/test_DeviceHeartbeat.cpp
     tests/test_MqttMessageSender.cpp
+    tests/test_GracefulShutdown.cpp
     src/SmartLamp.cpp
     src/SmartThermostat.cpp
     src/SmartPlug.cpp
