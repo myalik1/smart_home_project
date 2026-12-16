@@ -4,6 +4,7 @@
 #include "include/RuleConfigParser.h"
 #include "include/RuleEngine.h"
 #include "include/SQLiteStorage.h"
+#include "include/EnvConfig.h"
 
 #include <atomic>
 #include <chrono>
@@ -17,10 +18,10 @@
 int main() {
     GracefulShutdown::installSignalHandlers();
 
-    const std::string BROKER = "tcp://localhost:1883";
-    const std::string CLIENT_ID = "smart_home_app";
-    const std::string DB_PATH = "data/smart_home.db";
-    const std::string RULES_PATH = "data/rules.json";
+    const std::string BROKER = EnvConfig::getMqttBrokerUrl();
+    const std::string CLIENT_ID = EnvConfig::getMqttClientId("smart_home_app");
+    const std::string DB_PATH = EnvConfig::getSqliteDbPath();
+    const std::string RULES_PATH = EnvConfig::getRulesConfigPath();
     const std::string WILDCARD_TOPIC = "home/#";
     const std::string RULES_RELOAD_TOPIC = "home/system/rules/reload";
 
@@ -108,12 +109,14 @@ int main() {
     ruleEngine.start(std::chrono::milliseconds(500));
 
     std::cout << "[SmartHomeApp Hub] Started."
-              << " MQTT=" << BROKER
-              << ", Subscription=" << WILDCARD_TOPIC
-              << ", ReloadTopic=" << RULES_RELOAD_TOPIC
-              << ", DB=" << DB_PATH
-              << ", Rules=" << ruleEngine.getTimerCount()
-              << " (Ctrl+C to exit)" << std::endl;
+            << " ClientId=" << CLIENT_ID
+            << ", MQTT=" << BROKER
+            << ", Subscription=" << WILDCARD_TOPIC
+            << ", ReloadTopic=" << RULES_RELOAD_TOPIC
+            << ", DB=" << DB_PATH
+            << ", RulesFile=" << RULES_PATH
+            << ", Rules=" << ruleEngine.getTimerCount()
+            << " (Ctrl+C to exit)" << std::endl;
 
     auto lastRulesCheck = std::chrono::steady_clock::now();
     constexpr auto kRulesPollInterval = std::chrono::seconds(1);

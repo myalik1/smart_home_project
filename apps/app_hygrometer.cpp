@@ -1,15 +1,20 @@
 #include "../include/SmartHygrometer.h"
 #include "../include/HygrometerEmulator.h"
 #include "../include/DeviceHeartbeat.h"
+#include "../include/EnvConfig.h"
 #include "../include/GracefulShutdown.h"
 #include "../include/MqttMessageSender.h"
 #include <chrono>
 #include <iostream>
+#include <string>
 
 int main() {
     GracefulShutdown::installSignalHandlers();
 
-    MqttMessageSender sender("tcp://localhost:1883", "app_hygro_client");
+    const std::string brokerUrl = EnvConfig::getMqttBrokerUrl();
+    const std::string clientId = EnvConfig::getMqttClientId("app_hygro_client");
+
+    MqttMessageSender sender(brokerUrl, clientId);
     SmartHygrometer hygrometer("Hygro1", "H-01", "Hygrometer", "home/hygro1");
     hygrometer.setSender(&sender);
 
@@ -34,7 +39,8 @@ int main() {
     DeviceHeartbeat heartbeat(&hygrometer, std::chrono::seconds(5));
     heartbeat.start();
 
-    std::cout << "[Hygrometer Micro-app] is running. Send SIGINT/SIGTERM to stop...\n";
+    std::cout << "[Hygrometer Micro-app] is running (MQTT=" << brokerUrl
+              << "). Send SIGINT/SIGTERM to stop..." << std::endl;
     GracefulShutdown::waitForShutdown();
 
     heartbeat.stop();

@@ -48,6 +48,7 @@ if(BUILD_BACKEND)
         src/IntervalTimer.cpp
         src/RuleEngine.cpp
         src/RuleConfigParser.cpp
+        src/EnvConfig.cpp
     )
     target_include_directories(SmartHomeCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(SmartHomeCore PUBLIC
@@ -108,6 +109,8 @@ if(BUILD_BACKEND)
             tests/test_CommandRouting.cpp
             tests/test_DeviceHeartbeat.cpp
             tests/test_MqttMessageSender.cpp
+            tests/test_GracefulShutdown.cpp
+            tests/test_EnvConfig.cpp
         )
 
         target_link_libraries(smart_home_tests PRIVATE SmartHomeCore gtest_main)
