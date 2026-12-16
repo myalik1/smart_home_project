@@ -1,4 +1,5 @@
 #include "include/DeviceManager.h"
+#include "include/GracefulShutdown.h"
 #include "include/MqttMessageSender.h"
 #include "include/RuleConfigParser.h"
 #include "include/RuleEngine.h"
@@ -6,7 +7,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <csignal>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -14,19 +14,8 @@
 #include <system_error>
 #include <thread>
 
-namespace {
-
-volatile std::sig_atomic_t g_stopRequested = 0;
-
-void handleSignal(int /*signal*/) {
-    g_stopRequested = 1;
-}
-
-} // namespace
-
 int main() {
-    std::signal(SIGINT, handleSignal);
-    std::signal(SIGTERM, handleSignal);
+    GracefulShutdown::installSignalHandlers();
 
     const std::string BROKER = "tcp://localhost:1883";
     const std::string CLIENT_ID = "smart_home_app";
@@ -65,12 +54,19 @@ int main() {
     }
 
     try {
+        GracefulShutdown::ScopedConnectCancelGuard connectGuard(sender);
         sender.connect();
     } catch (const std::exception& e) {
         std::cerr << "[Hub ERROR] MQTT connection failed (" << BROKER
                   << "): " << e.what() << std::endl;
         storage->close();
         return 1;
+    }
+
+    if (GracefulShutdown::isStopRequested()) {
+        sender.disconnect();
+        storage->close();
+        return 0;
     }
 
     // Subscribe after connecting so MQTT broker subscriptions activate immediately,
@@ -122,7 +118,7 @@ int main() {
     auto lastRulesCheck = std::chrono::steady_clock::now();
     constexpr auto kRulesPollInterval = std::chrono::seconds(1);
 
-    while (!g_stopRequested) {
+    while (!GracefulShutdown::isStopRequested()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
         const bool forceReload = rulesReloadRequested.exchange(false);
