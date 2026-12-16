@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Dict
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -8,11 +9,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 class Settings(BaseSettings):
     app_name: str = "Smart Home API Gateway"
     app_version: str = "1.0.0"
-    debug: bool = True
+    debug: bool = False
 
     # HTTP server
-    host: str = "127.0.0.1"
-    port: int = 8000
+    host: str = "0.0.0.0"
+    port: int = Field(default=8001, ge=1, le=65535)
 
     # Mosquitto settings
     mqtt_broker_host: str = "localhost"

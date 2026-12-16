@@ -40,6 +40,7 @@ app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
     description="REST & WebSocket API Gateway for C++ Smart Home System",
+    debug=settings.debug,
     lifespan=lifespan,
 )
 
