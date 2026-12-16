@@ -42,9 +42,10 @@ AddRuleDialog::AddRuleDialog(const QStringList &deviceNames, QWidget *parent)
     , errorLabel_(new QLabel(this))
     , createButton_(new QPushButton(tr("Создать"), this))
     , cancelButton_(new QPushButton(tr("Отмена"), this)) {
+    setObjectName(QStringLiteral("addRuleDialog"));
     setWindowTitle(tr("Добавить правило автоматизации"));
     setModal(true);
-    setMinimumWidth(440);
+    setMinimumWidth(460);
 
     idEdit_->setObjectName(QStringLiteral("addRuleIdEdit"));
     idEdit_->setPlaceholderText(tr("Например: evening_lamp_on"));
@@ -139,9 +140,12 @@ AddRuleDialog::AddRuleDialog(const QStringList &deviceNames, QWidget *parent)
 
     createButton_->setObjectName(QStringLiteral("addRuleCreateButton"));
     createButton_->setDefault(true);
+    createButton_->setCursor(Qt::PointingHandCursor);
+    cancelButton_->setObjectName(QStringLiteral("addRuleCancelButton"));
+    cancelButton_->setCursor(Qt::PointingHandCursor);
 
     auto *form = new QFormLayout();
-    form->setSpacing(8);
+    form->setSpacing(10);
     form->addRow(tr("ID правила*:"), idEdit_);
     form->addRow(tr("Тип таймера:"), typeCombo_);
     form->addRow(QString(), enabledCheck_);
@@ -157,8 +161,8 @@ AddRuleDialog::AddRuleDialog(const QStringList &deviceNames, QWidget *parent)
     buttonsLayout->addWidget(createButton_);
 
     auto *rootLayout = new QVBoxLayout(this);
-    rootLayout->setContentsMargins(16, 16, 16, 16);
-    rootLayout->setSpacing(12);
+    rootLayout->setContentsMargins(20, 20, 20, 20);
+    rootLayout->setSpacing(14);
     rootLayout->addLayout(form);
     rootLayout->addWidget(errorLabel_);
     rootLayout->addLayout(buttonsLayout);

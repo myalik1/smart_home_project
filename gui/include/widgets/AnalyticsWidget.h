@@ -56,11 +56,15 @@ signals:
     void allHistoryRequested(int limit);
 
 private:
+    void setupHeader(QVBoxLayout *rootLayout);
     void setupFilterBar(QVBoxLayout *rootLayout);
     void setupChartAndTable(QVBoxLayout *rootLayout);
     void applyPresetRange(int presetMinutes);
+    void syncPresetPillStates(int presetMinutes);
+    void selectPresetMinutes(int presetMinutes);
     void renderDeviceChart();
     void renderEventsTable();
+    void updateKpiLabel(const QString &devType, const smarthome::net::DeviceTelemetry *latest);
     void updateChartAxes(qint64 minTsMs, qint64 maxTsMs, double minVal, double maxVal, const QString &yTitle);
 
     static QString inferDeviceType(const QString &deviceName,
@@ -71,10 +75,14 @@ private:
 
     QComboBox *deviceCombo_;
     QComboBox *presetCombo_;
+    QPushButton *preset15mBtn_ = nullptr;
+    QPushButton *preset1hBtn_ = nullptr;
+    QPushButton *preset24hBtn_ = nullptr;
     QDateTimeEdit *startDateTimeEdit_;
     QDateTimeEdit *endDateTimeEdit_;
     QPushButton *refreshButton_;
     QLabel *chartStatusLabel_;
+    QLabel *kpiLabel_ = nullptr;
     QChart *chart_;
     QChartView *chartView_;
     QTableWidget *eventsTable_;

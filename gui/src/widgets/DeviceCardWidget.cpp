@@ -1,13 +1,16 @@
 #include "widgets/DeviceCardWidget.h"
 
+#include <QColor>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDoubleSpinBox>
+#include <QGraphicsDropShadowEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLayout>
 #include <QLayoutItem>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSlider>
 #include <QStyle>
@@ -25,19 +28,36 @@ DeviceCardWidget::DeviceCardWidget(const QString &deviceName,
     , nameLabel_(new QLabel(deviceName, this))
     , typeLabel_(new QLabel(formatDeviceTypeTitle(deviceType), this))
     , onlineBadgeLabel_(new QLabel(this))
+    , primaryMetricLabel_(new QLabel(QStringLiteral("—"), this))
+    , secondaryMetricLabel_(new QLabel(tr("Ожидание телеметрии..."), this))
+    , illustrationLabel_(new QLabel(this))
     , updatedAtLabel_(new QLabel(tr("Обновление: нет данных"), this))
-    , metricsLayout_(new QGridLayout())
     , controlsLayout_(new QVBoxLayout())
     , sliderDebounceTimer_(new QTimer(this))
     , tempDebounceTimer_(new QTimer(this)) {
     setObjectName(QStringLiteral("deviceCard"));
-    setFrameShape(QFrame::StyledPanel);
-    setMinimumWidth(280);
+    setFrameShape(QFrame::NoFrame);
+    setMinimumWidth(260);
+
+    auto *shadow = new QGraphicsDropShadowEffect(this);
+    shadow->setBlurRadius(20);
+    shadow->setOffset(0, 4);
+    shadow->setColor(QColor(24, 24, 27, 20));
+    setGraphicsEffect(shadow);
 
     nameLabel_->setObjectName(QStringLiteral("deviceCardName"));
     typeLabel_->setObjectName(QStringLiteral("deviceCardType"));
     onlineBadgeLabel_->setObjectName(QStringLiteral("onlineBadge"));
     onlineBadgeLabel_->setAlignment(Qt::AlignCenter);
+
+    primaryMetricLabel_->setObjectName(QStringLiteral("primaryMetricValue"));
+    secondaryMetricLabel_->setObjectName(QStringLiteral("secondaryMetricLabel"));
+    secondaryMetricLabel_->setWordWrap(true);
+
+    illustrationLabel_->setObjectName(QStringLiteral("deviceIllustration"));
+    illustrationLabel_->setFixedSize(76, 76);
+    illustrationLabel_->setAlignment(Qt::AlignCenter);
+
     updatedAtLabel_->setObjectName(QStringLiteral("deviceCardUpdatedAt"));
 
     sliderDebounceTimer_->setSingleShot(true);
@@ -54,25 +74,34 @@ DeviceCardWidget::DeviceCardWidget(const QString &deviceName,
     headerLayout->addLayout(titleLayout, 1);
     headerLayout->addWidget(onlineBadgeLabel_, 0, Qt::AlignTop);
 
-    metricsLayout_->setContentsMargins(0, 6, 0, 4);
-    metricsLayout_->setHorizontalSpacing(12);
-    metricsLayout_->setVerticalSpacing(4);
-    metricsLayout_->setColumnStretch(0, 1);
-    metricsLayout_->setColumnStretch(1, 0);
+    auto *metricTextLayout = new QVBoxLayout();
+    metricTextLayout->setSpacing(3);
+    metricTextLayout->addStretch(1);
+    metricTextLayout->addWidget(primaryMetricLabel_);
+    metricTextLayout->addWidget(secondaryMetricLabel_);
+    metricTextLayout->addStretch(1);
 
-    controlsLayout_->setContentsMargins(0, 6, 0, 2);
+    auto *heroRowLayout = new QHBoxLayout();
+    heroRowLayout->setContentsMargins(0, 4, 0, 2);
+    heroRowLayout->setSpacing(12);
+    heroRowLayout->addLayout(metricTextLayout, 1);
+    heroRowLayout->addWidget(illustrationLabel_, 0, Qt::AlignRight | Qt::AlignVCenter);
+
+    controlsLayout_->setContentsMargins(0, 4, 0, 2);
     controlsLayout_->setSpacing(8);
 
     auto *rootLayout = new QVBoxLayout(this);
-    rootLayout->setContentsMargins(14, 12, 14, 12);
-    rootLayout->setSpacing(8);
+    rootLayout->setContentsMargins(18, 16, 18, 16);
+    rootLayout->setSpacing(10);
     rootLayout->addLayout(headerLayout);
-    rootLayout->addLayout(metricsLayout_);
+    rootLayout->addLayout(heroRowLayout);
     rootLayout->addLayout(controlsLayout_);
-    rootLayout->addWidget(updatedAtLabel_);
     rootLayout->addStretch(1);
+    rootLayout->addWidget(updatedAtLabel_);
 
     setOnlineState(false);
+    updateIllustration();
+    updateCardAppearance();
     rebuildControlsIfNeeded();
 }
 
@@ -105,6 +134,7 @@ void DeviceCardWidget::updateFromStatus(const smarthome::net::DeviceStatus &stat
     if (!status.deviceType.isEmpty()) {
         deviceType_ = status.deviceType;
         typeLabel_->setText(formatDeviceTypeTitle(deviceType_));
+        updateIllustration();
     }
 
     setOnline(status.isOnline);
@@ -116,11 +146,11 @@ void DeviceCardWidget::updateFromStatus(const smarthome::net::DeviceStatus &stat
         syncControlsFromTelemetry(*status.telemetry);
     } else {
         updatedAtLabel_->setText(tr("Обновление: нет данных"));
-        clearLayout(metricsLayout_);
         currentMetrics_.clear();
-        auto *emptyLabel = new QLabel(tr("Ожидание телеметрии..."), this);
-        emptyLabel->setObjectName(QStringLiteral("metricValue"));
-        metricsLayout_->addWidget(emptyLabel, 0, 0, 1, 2);
+        primaryMetricLabel_->setText(QStringLiteral("—"));
+        secondaryMetricLabel_->setText(tr("Ожидание телеметрии..."));
+        isCardActive_ = (deviceType_ == QStringLiteral("Hygrometer")) && isOnline_;
+        updateCardAppearance();
     }
 }
 
@@ -129,6 +159,7 @@ void DeviceCardWidget::applyLiveTelemetry(const smarthome::net::DeviceTelemetry 
     if (!telemetry.deviceType.isEmpty() && telemetry.deviceType != QStringLiteral("Unknown")) {
         deviceType_ = telemetry.deviceType;
         typeLabel_->setText(formatDeviceTypeTitle(deviceType_));
+        updateIllustration();
     }
 
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
@@ -156,6 +187,11 @@ void DeviceCardWidget::setOnlineState(bool online) {
     onlineBadgeLabel_->style()->unpolish(onlineBadgeLabel_);
     onlineBadgeLabel_->style()->polish(onlineBadgeLabel_);
     onlineBadgeLabel_->update();
+
+    if (deviceType_ == QStringLiteral("Hygrometer")) {
+        isCardActive_ = online;
+        updateCardAppearance();
+    }
 }
 
 void DeviceCardWidget::updateTimestampLabel(const smarthome::net::DeviceTelemetry &telemetry) {
@@ -168,22 +204,38 @@ void DeviceCardWidget::updateTimestampLabel(const smarthome::net::DeviceTelemetr
 }
 
 void DeviceCardWidget::rebuildMetrics(const smarthome::net::DeviceTelemetry &telemetry) {
-    clearLayout(metricsLayout_);
     currentMetrics_ = extractProfileMetrics(deviceType_, telemetry);
 
-    int row = 0;
-    for (const auto &metric : currentMetrics_) {
-        auto *keyLabel = new QLabel(metric.first, this);
-        keyLabel->setObjectName(QStringLiteral("metricKey"));
-
-        auto *valLabel = new QLabel(metric.second, this);
-        valLabel->setObjectName(QStringLiteral("metricValue"));
-        valLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-
-        metricsLayout_->addWidget(keyLabel, row, 0);
-        metricsLayout_->addWidget(valLabel, row, 1);
-        ++row;
+    const QString powerText = telemetry.isOn ? tr("ВКЛ") : tr("ВЫКЛ");
+    if (deviceType_ == QStringLiteral("Lamp")) {
+        primaryMetricLabel_->setText(QStringLiteral("%1 %").arg(telemetry.brightness));
+        secondaryMetricLabel_->setText(tr("Яркость · %1").arg(powerText));
+        isCardActive_ = telemetry.isOn;
+    } else if (deviceType_ == QStringLiteral("Thermostat")) {
+        const QString mode = telemetry.mode.isEmpty() ? QStringLiteral("OFF") : telemetry.mode.trimmed().toUpper();
+        primaryMetricLabel_->setText(QStringLiteral("%1 °C").arg(telemetry.currentTemperature, 0, 'f', 1));
+        secondaryMetricLabel_->setText(
+            QStringLiteral("→ %1 °C · %2").arg(telemetry.targetTemperature, 0, 'f', 1).arg(mode));
+        isCardActive_ = (mode != QStringLiteral("OFF"));
+    } else if (deviceType_ == QStringLiteral("Plug")) {
+        primaryMetricLabel_->setText(QStringLiteral("%1 Вт").arg(telemetry.currentPower, 0, 'f', 1));
+        secondaryMetricLabel_->setText(tr("Питание · %1").arg(powerText));
+        isCardActive_ = telemetry.isOn;
+    } else if (deviceType_ == QStringLiteral("Radiator")) {
+        primaryMetricLabel_->setText(tr("Клапан %1 %").arg(telemetry.currentValveLevel));
+        secondaryMetricLabel_->setText(powerText);
+        isCardActive_ = telemetry.isOn;
+    } else if (deviceType_ == QStringLiteral("Hygrometer")) {
+        primaryMetricLabel_->setText(QStringLiteral("%1 %").arg(telemetry.currentHumidity, 0, 'f', 1));
+        secondaryMetricLabel_->setText(tr("Влажность"));
+        isCardActive_ = isOnline_;
+    } else {
+        primaryMetricLabel_->setText(powerText);
+        secondaryMetricLabel_->setText(tr("Состояние"));
+        isCardActive_ = telemetry.isOn;
     }
+
+    updateCardAppearance();
 }
 
 void DeviceCardWidget::rebuildControlsIfNeeded() {
@@ -225,11 +277,19 @@ void DeviceCardWidget::rebuildControlsIfNeeded() {
 }
 
 void DeviceCardWidget::addPowerButtons() {
-    onButton_ = new QPushButton(tr("ВКЛ"), this);
-    onButton_->setObjectName(QStringLiteral("powerOnButton"));
+    auto *segment = new QFrame(this);
+    segment->setObjectName(QStringLiteral("powerSegmentContainer"));
+    auto *row = new QHBoxLayout(segment);
+    row->setContentsMargins(3, 3, 3, 3);
+    row->setSpacing(2);
 
-    offButton_ = new QPushButton(tr("ВЫКЛ"), this);
+    onButton_ = new QPushButton(tr("ВКЛ"), segment);
+    onButton_->setObjectName(QStringLiteral("powerOnButton"));
+    onButton_->setCursor(Qt::PointingHandCursor);
+
+    offButton_ = new QPushButton(tr("ВЫКЛ"), segment);
     offButton_->setObjectName(QStringLiteral("powerOffButton"));
+    offButton_->setCursor(Qt::PointingHandCursor);
 
     connect(onButton_, &QPushButton::clicked, this, [this]() {
         if (deviceType_ == QStringLiteral("Thermostat")) {
@@ -254,11 +314,9 @@ void DeviceCardWidget::addPowerButtons() {
         }
     });
 
-    auto *row = new QHBoxLayout();
-    row->setSpacing(8);
     row->addWidget(onButton_);
     row->addWidget(offButton_);
-    controlsLayout_->addLayout(row);
+    controlsLayout_->addWidget(segment);
 }
 
 void DeviceCardWidget::addLevelSliderControl(const QString &labelText, const QString &commandName) {
@@ -278,9 +336,13 @@ void DeviceCardWidget::addLevelSliderControl(const QString &labelText, const QSt
 
     levelSlider_ = new QSlider(Qt::Horizontal, this);
     levelSlider_->setObjectName(QStringLiteral("deviceLevelSlider"));
+    levelSlider_->setProperty("deviceType", deviceType_);
     levelSlider_->setRange(0, 100);
     levelSlider_->setSingleStep(5);
     levelSlider_->setPageStep(10);
+    levelSlider_->setCursor(Qt::PointingHandCursor);
+    levelSlider_->style()->unpolish(levelSlider_);
+    levelSlider_->style()->polish(levelSlider_);
 
     connect(levelSlider_, &QSlider::valueChanged, this, [this](int value) {
         if (levelValueLabel_ != nullptr) {
@@ -398,6 +460,27 @@ void DeviceCardWidget::syncControlsFromTelemetry(const smarthome::net::DeviceTel
     updatingControls_ = false;
 }
 
+void DeviceCardWidget::updateCardAppearance() {
+    setProperty("deviceType", deviceType_);
+    setProperty("cardActive", isCardActive_);
+    style()->unpolish(this);
+    style()->polish(this);
+    update();
+}
+
+void DeviceCardWidget::updateIllustration() {
+    const QString path = iconResourceForType(deviceType_);
+    if (path.isEmpty()) {
+        illustrationLabel_->clear();
+        return;
+    }
+    const QPixmap pix(path);
+    if (!pix.isNull()) {
+        illustrationLabel_->setPixmap(
+            pix.scaled(72, 72, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    }
+}
+
 void DeviceCardWidget::dispatchLevelSliderCommand() {
     if (levelSlider_ == nullptr || levelCommandName_.isEmpty()) {
         return;
@@ -431,6 +514,25 @@ bool DeviceCardWidget::isActuatorType(const QString &deviceType) {
         || deviceType == QStringLiteral("Plug")
         || deviceType == QStringLiteral("Radiator")
         || deviceType == QStringLiteral("Thermostat");
+}
+
+QString DeviceCardWidget::iconResourceForType(const QString &deviceType) {
+    if (deviceType == QStringLiteral("Lamp")) {
+        return QStringLiteral(":/icons/lamp.png");
+    }
+    if (deviceType == QStringLiteral("Thermostat")) {
+        return QStringLiteral(":/icons/thermostat.png");
+    }
+    if (deviceType == QStringLiteral("Plug")) {
+        return QStringLiteral(":/icons/plug.png");
+    }
+    if (deviceType == QStringLiteral("Radiator")) {
+        return QStringLiteral(":/icons/radiator.png");
+    }
+    if (deviceType == QStringLiteral("Hygrometer")) {
+        return QStringLiteral(":/icons/hygrometer.png");
+    }
+    return {};
 }
 
 QVector<QPair<QString, QString>> DeviceCardWidget::extractProfileMetrics(
@@ -492,19 +594,19 @@ QString DeviceCardWidget::formatTimestamp(const smarthome::net::DeviceTelemetry 
 
 QString DeviceCardWidget::formatDeviceTypeTitle(const QString &deviceType) {
     if (deviceType == QStringLiteral("Lamp")) {
-        return QStringLiteral("Умная лампа (Lamp)");
+        return QStringLiteral("Умная лампа");
     }
     if (deviceType == QStringLiteral("Plug")) {
-        return QStringLiteral("Умная розетка (Plug)");
+        return QStringLiteral("Умная розетка");
     }
     if (deviceType == QStringLiteral("Radiator")) {
-        return QStringLiteral("Радиатор (Radiator)");
+        return QStringLiteral("Радиатор");
     }
     if (deviceType == QStringLiteral("Thermostat")) {
-        return QStringLiteral("Термостат (Thermostat)");
+        return QStringLiteral("Термостат");
     }
     if (deviceType == QStringLiteral("Hygrometer")) {
-        return QStringLiteral("Гигрометр (Hygrometer)");
+        return QStringLiteral("Гигрометр");
     }
     return deviceType;
 }

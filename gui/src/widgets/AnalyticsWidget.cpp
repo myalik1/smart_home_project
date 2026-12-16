@@ -1,23 +1,30 @@
 #include "widgets/AnalyticsWidget.h"
 
 #include <QAbstractItemView>
+#include <QBrush>
 #include <QChart>
 #include <QChartView>
 #include <QColor>
 #include <QComboBox>
+#include <QCursor>
 #include <QDateTime>
 #include <QDateTimeAxis>
 #include <QDateTimeEdit>
+#include <QFont>
+#include <QFrame>
+#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
-#include <QLineSeries>
 #include <QPen>
 #include <QPushButton>
 #include <QSet>
+#include <QSplineSeries>
 #include <QSplitter>
+#include <QStyle>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QToolTip>
 #include <QVBoxLayout>
 #include <QValueAxis>
 
@@ -38,6 +45,7 @@ struct SeriesSpec {
     QString yAxisTitle;
     QString primaryLabel;
     QString secondaryLabel;
+    QString unitSuffix;
     bool hasSecondary = false;
 };
 
@@ -46,33 +54,38 @@ SeriesSpec chartSpecForType(const QString &deviceType) {
         return {QStringLiteral("Температура (°C)"),
                 QStringLiteral("Текущая температура (°C)"),
                 QStringLiteral("Целевая температура (°C)"),
+                QStringLiteral(" °C"),
                 true};
     }
     if (deviceType == QStringLiteral("Hygrometer")) {
         return {QStringLiteral("Влажность (%)"),
                 QStringLiteral("Влажность (%)"),
                 {},
+                QStringLiteral(" %"),
                 false};
     }
     if (deviceType == QStringLiteral("Plug")) {
         return {QStringLiteral("Мощность (Вт)"),
                 QStringLiteral("Потребляемая мощность (Вт)"),
                 {},
+                QStringLiteral(" Вт"),
                 false};
     }
     if (deviceType == QStringLiteral("Radiator")) {
         return {QStringLiteral("Клапан (%)"),
                 QStringLiteral("Уровень клапана (%)"),
                 {},
+                QStringLiteral(" %"),
                 false};
     }
     if (deviceType == QStringLiteral("Lamp")) {
         return {QStringLiteral("Яркость (%)"),
                 QStringLiteral("Яркость (%)"),
                 {},
+                QStringLiteral(" %"),
                 false};
     }
-    return {QStringLiteral("Значение"), QStringLiteral("Значение"), {}, false};
+    return {QStringLiteral("Значение"), QStringLiteral("Значение"), {}, QString(), false};
 }
 
 double extractPrimaryMetric(const QString &deviceType, const smarthome::net::DeviceTelemetry &t) {
@@ -100,6 +113,21 @@ double extractSecondaryMetric(const QString &deviceType, const smarthome::net::D
     }
     return 0.0;
 }
+
+void applySoftCardShadow(QWidget *card) {
+    auto *shadow = new QGraphicsDropShadowEffect(card);
+    shadow->setBlurRadius(20);
+    shadow->setOffset(0, 4);
+    shadow->setColor(QColor(24, 24, 27, 18));
+    card->setGraphicsEffect(shadow);
+}
+
+QPushButton *createPresetPillButton(const QString &text, QWidget *parent) {
+    auto *btn = new QPushButton(text, parent);
+    btn->setObjectName(QStringLiteral("presetPillButton"));
+    btn->setCursor(Qt::PointingHandCursor);
+    return btn;
+}
 } // namespace
 
 AnalyticsWidget::AnalyticsWidget(QWidget *parent)
@@ -114,17 +142,39 @@ AnalyticsWidget::AnalyticsWidget(QWidget *parent)
     , chartView_(new QChartView(chart_, this))
     , eventsTable_(new QTableWidget(this)) {
     auto *rootLayout = new QVBoxLayout(this);
-    rootLayout->setContentsMargins(12, 12, 12, 12);
-    rootLayout->setSpacing(10);
+    rootLayout->setContentsMargins(8, 4, 8, 8);
+    rootLayout->setSpacing(14);
 
+    setupHeader(rootLayout);
     setupFilterBar(rootLayout);
     setupChartAndTable(rootLayout);
 
     applyPresetRange(kPreset1Hour);
+    syncPresetPillStates(kPreset1Hour);
     renderDeviceChart();
 }
 
+void AnalyticsWidget::setupHeader(QVBoxLayout *rootLayout) {
+    auto *headerLayout = new QVBoxLayout();
+    headerLayout->setContentsMargins(4, 0, 4, 0);
+    headerLayout->setSpacing(2);
+
+    auto *title = new QLabel(tr("Аналитика и история"), this);
+    title->setObjectName(QStringLiteral("pageTitleLabel"));
+
+    auto *subtitle = new QLabel(tr("Графики датчиков и журнал событий"), this);
+    subtitle->setObjectName(QStringLiteral("pageSubtitleLabel"));
+
+    headerLayout->addWidget(title);
+    headerLayout->addWidget(subtitle);
+    rootLayout->addLayout(headerLayout);
+}
+
 void AnalyticsWidget::setupFilterBar(QVBoxLayout *rootLayout) {
+    auto *filterCard = new QFrame(this);
+    filterCard->setObjectName(QStringLiteral("analyticsFilterCard"));
+    applySoftCardShadow(filterCard);
+
     deviceCombo_->setObjectName(QStringLiteral("analyticsDeviceCombo"));
     deviceCombo_->addItems({
         QStringLiteral("Therm1"),
@@ -141,6 +191,19 @@ void AnalyticsWidget::setupFilterBar(QVBoxLayout *rootLayout) {
     presetCombo_->addItem(tr("Произвольный интервал"), kPresetCustom);
     presetCombo_->setCurrentIndex(1);
 
+    preset15mBtn_ = createPresetPillButton(tr("15 мин"), filterCard);
+    preset1hBtn_ = createPresetPillButton(tr("1 час"), filterCard);
+    preset24hBtn_ = createPresetPillButton(tr("24 часа"), filterCard);
+
+    auto *pillsFrame = new QFrame(filterCard);
+    pillsFrame->setObjectName(QStringLiteral("presetPillsContainer"));
+    auto *pillsLayout = new QHBoxLayout(pillsFrame);
+    pillsLayout->setContentsMargins(4, 4, 4, 4);
+    pillsLayout->setSpacing(4);
+    pillsLayout->addWidget(preset15mBtn_);
+    pillsLayout->addWidget(preset1hBtn_);
+    pillsLayout->addWidget(preset24hBtn_);
+
     startDateTimeEdit_->setObjectName(QStringLiteral("analyticsStartDateTime"));
     startDateTimeEdit_->setDisplayFormat(QStringLiteral("dd.MM.yyyy HH:mm:ss"));
     startDateTimeEdit_->setCalendarPopup(true);
@@ -150,29 +213,53 @@ void AnalyticsWidget::setupFilterBar(QVBoxLayout *rootLayout) {
     endDateTimeEdit_->setCalendarPopup(true);
 
     refreshButton_->setObjectName(QStringLiteral("analyticsRefreshButton"));
-    chartStatusLabel_->setObjectName(QStringLiteral("analyticsChartStatus"));
+    refreshButton_->setCursor(Qt::PointingHandCursor);
 
-    auto *filterLayout = new QHBoxLayout();
-    filterLayout->setSpacing(8);
-    filterLayout->addWidget(new QLabel(tr("Устройство:"), this));
-    filterLayout->addWidget(deviceCombo_);
-    filterLayout->addWidget(new QLabel(tr("Интервал:"), this));
-    filterLayout->addWidget(presetCombo_);
-    filterLayout->addWidget(new QLabel(tr("С:"), this));
-    filterLayout->addWidget(startDateTimeEdit_);
-    filterLayout->addWidget(new QLabel(tr("По:"), this));
-    filterLayout->addWidget(endDateTimeEdit_);
-    filterLayout->addStretch(1);
-    filterLayout->addWidget(refreshButton_);
+    auto *topRow = new QHBoxLayout();
+    topRow->setSpacing(10);
+    auto *devLabel = new QLabel(tr("Устройство:"), filterCard);
+    devLabel->setObjectName(QStringLiteral("filterFieldLabel"));
+    topRow->addWidget(devLabel);
+    topRow->addWidget(deviceCombo_);
+    topRow->addWidget(pillsFrame);
+    topRow->addStretch(1);
+    topRow->addWidget(refreshButton_);
 
-    rootLayout->addLayout(filterLayout);
-    rootLayout->addWidget(chartStatusLabel_);
+    auto *bottomRow = new QHBoxLayout();
+    bottomRow->setSpacing(10);
+    auto *presetLabel = new QLabel(tr("Интервал:"), filterCard);
+    presetLabel->setObjectName(QStringLiteral("filterFieldLabel"));
+    auto *fromLabel = new QLabel(tr("С:"), filterCard);
+    fromLabel->setObjectName(QStringLiteral("filterFieldLabel"));
+    auto *toLabel = new QLabel(tr("По:"), filterCard);
+    toLabel->setObjectName(QStringLiteral("filterFieldLabel"));
+
+    bottomRow->addWidget(presetLabel);
+    bottomRow->addWidget(presetCombo_);
+    bottomRow->addWidget(fromLabel);
+    bottomRow->addWidget(startDateTimeEdit_);
+    bottomRow->addWidget(toLabel);
+    bottomRow->addWidget(endDateTimeEdit_);
+    bottomRow->addStretch(1);
+
+    auto *cardLayout = new QVBoxLayout(filterCard);
+    cardLayout->setContentsMargins(16, 14, 16, 14);
+    cardLayout->setSpacing(10);
+    cardLayout->addLayout(topRow);
+    cardLayout->addLayout(bottomRow);
+
+    rootLayout->addWidget(filterCard);
+
+    connect(preset15mBtn_, &QPushButton::clicked, this, [this]() { selectPresetMinutes(kPreset15Min); });
+    connect(preset1hBtn_, &QPushButton::clicked, this, [this]() { selectPresetMinutes(kPreset1Hour); });
+    connect(preset24hBtn_, &QPushButton::clicked, this, [this]() { selectPresetMinutes(kPreset24Hours); });
 
     connect(presetCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
         if (updatingRange_) {
             return;
         }
         const int minutes = presetCombo_->itemData(idx).toInt();
+        syncPresetPillStates(minutes);
         if (minutes > 0) {
             applyPresetRange(minutes);
             requestRefresh();
@@ -188,6 +275,7 @@ void AnalyticsWidget::setupFilterBar(QVBoxLayout *rootLayout) {
         if (customIdx >= 0) {
             presetCombo_->setCurrentIndex(customIdx);
         }
+        syncPresetPillStates(kPresetCustom);
         updatingRange_ = false;
     };
     connect(startDateTimeEdit_, &QDateTimeEdit::dateTimeChanged, this, onManualDateChanged);
@@ -200,13 +288,41 @@ void AnalyticsWidget::setupFilterBar(QVBoxLayout *rootLayout) {
 }
 
 void AnalyticsWidget::setupChartAndTable(QVBoxLayout *rootLayout) {
+    chartStatusLabel_->setObjectName(QStringLiteral("analyticsChartStatus"));
+    kpiLabel_ = new QLabel(tr("Нет данных"), this);
+    kpiLabel_->setObjectName(QStringLiteral("analyticsKpiLabel"));
+
     chart_->setTitle(tr("История телеметрии"));
+    QFont titleFont = chart_->titleFont();
+    titleFont.setPointSize(11);
+    titleFont.setBold(true);
+    chart_->setTitleFont(titleFont);
+    chart_->setTitleBrush(QBrush(QColor(0x18, 0x18, 0x1b)));
+    chart_->setBackgroundVisible(false);
+    chart_->setMargins(QMargins(6, 4, 6, 4));
     chart_->legend()->setVisible(true);
-    chart_->legend()->setAlignment(Qt::AlignBottom);
+    chart_->legend()->setAlignment(Qt::AlignTop);
+    chart_->legend()->setLabelColor(QColor(0x4b, 0x55, 0x63));
 
     chartView_->setObjectName(QStringLiteral("analyticsChartView"));
+    chartView_->setFrameShape(QFrame::NoFrame);
     chartView_->setRenderHint(QPainter::Antialiasing);
-    chartView_->setMinimumHeight(250);
+    chartView_->setMinimumHeight(240);
+
+    auto *chartCard = new QFrame(this);
+    chartCard->setObjectName(QStringLiteral("analyticsChartCard"));
+    applySoftCardShadow(chartCard);
+
+    auto *chartHeader = new QHBoxLayout();
+    chartHeader->setSpacing(10);
+    chartHeader->addWidget(chartStatusLabel_, 1);
+    chartHeader->addWidget(kpiLabel_, 0, Qt::AlignRight);
+
+    auto *chartCardLayout = new QVBoxLayout(chartCard);
+    chartCardLayout->setContentsMargins(16, 14, 16, 12);
+    chartCardLayout->setSpacing(6);
+    chartCardLayout->addLayout(chartHeader);
+    chartCardLayout->addWidget(chartView_, 1);
 
     eventsTable_->setObjectName(QStringLiteral("analyticsEventsTable"));
     eventsTable_->setColumnCount(5);
@@ -220,25 +336,34 @@ void AnalyticsWidget::setupChartAndTable(QVBoxLayout *rootLayout) {
     eventsTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     eventsTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     eventsTable_->setAlternatingRowColors(true);
+    eventsTable_->setShowGrid(false);
+    eventsTable_->setFrameShape(QFrame::NoFrame);
     eventsTable_->verticalHeader()->setVisible(false);
+    eventsTable_->verticalHeader()->setDefaultSectionSize(38);
     eventsTable_->horizontalHeader()->setStretchLastSection(true);
     eventsTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     eventsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     eventsTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     eventsTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
 
-    auto *tableContainer = new QWidget(this);
-    auto *tableLayout = new QVBoxLayout(tableContainer);
-    tableLayout->setContentsMargins(0, 4, 0, 0);
-    tableLayout->setSpacing(6);
-    auto *tableTitle = new QLabel(tr("Журнал последних событий"), tableContainer);
+    auto *tableCard = new QFrame(this);
+    tableCard->setObjectName(QStringLiteral("analyticsTableCard"));
+    applySoftCardShadow(tableCard);
+
+    auto *tableLayout = new QVBoxLayout(tableCard);
+    tableLayout->setContentsMargins(16, 14, 16, 14);
+    tableLayout->setSpacing(10);
+    auto *tableTitle = new QLabel(tr("Журнал последних событий"), tableCard);
     tableTitle->setObjectName(QStringLiteral("analyticsTableTitle"));
     tableLayout->addWidget(tableTitle);
     tableLayout->addWidget(eventsTable_, 1);
 
     auto *splitter = new QSplitter(Qt::Vertical, this);
-    splitter->addWidget(chartView_);
-    splitter->addWidget(tableContainer);
+    splitter->setObjectName(QStringLiteral("analyticsSplitter"));
+    splitter->setChildrenCollapsible(false);
+    splitter->setHandleWidth(10);
+    splitter->addWidget(chartCard);
+    splitter->addWidget(tableCard);
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
 
@@ -263,6 +388,28 @@ void AnalyticsWidget::applyPresetRange(int presetMinutes) {
     endDateTimeEdit_->setDateTime(now);
     startDateTimeEdit_->setDateTime(now.addSecs(-static_cast<qint64>(presetMinutes) * 60));
     updatingRange_ = false;
+}
+
+void AnalyticsWidget::syncPresetPillStates(int presetMinutes) {
+    auto updatePill = [](QPushButton *btn, bool active) {
+        if (btn == nullptr) {
+            return;
+        }
+        btn->setProperty("activePreset", active);
+        btn->style()->unpolish(btn);
+        btn->style()->polish(btn);
+        btn->update();
+    };
+    updatePill(preset15mBtn_, presetMinutes == kPreset15Min);
+    updatePill(preset1hBtn_, presetMinutes == kPreset1Hour);
+    updatePill(preset24hBtn_, presetMinutes == kPreset24Hours);
+}
+
+void AnalyticsWidget::selectPresetMinutes(int presetMinutes) {
+    const int idx = presetCombo_->findData(presetMinutes);
+    if (idx >= 0) {
+        presetCombo_->setCurrentIndex(idx);
+    }
 }
 
 void AnalyticsWidget::setAvailableDevices(const QVector<smarthome::net::DeviceStatus> &devices) {
@@ -421,22 +568,23 @@ void AnalyticsWidget::renderDeviceChart() {
     if (merged.isEmpty()) {
         chart_->setTitle(tr("%1 — ожидание данных за выбранный интервал").arg(deviceName));
         chartStatusLabel_->setText(tr("Точек на графике: 0 (%1) — SQLite пуст, ожидаются live-пакеты").arg(deviceName));
+        updateKpiLabel(devType, nullptr);
         updateChartAxes(startTs, qMax(startTs + 60000, endTs), 0.0, 100.0, spec.yAxisTitle);
         return;
     }
 
-    auto *primarySeries = new QLineSeries(chart_);
+    auto *primarySeries = new QSplineSeries(chart_);
     primarySeries->setName(spec.primaryLabel);
-    QPen primaryPen(QColor(QStringLiteral("#2563eb")));
-    primaryPen.setWidth(2);
+    QPen primaryPen(QColor(QStringLiteral("#F97316")));
+    primaryPen.setWidthF(2.5);
     primarySeries->setPen(primaryPen);
 
-    QLineSeries *secondarySeries = nullptr;
+    QSplineSeries *secondarySeries = nullptr;
     if (spec.hasSecondary) {
-        secondarySeries = new QLineSeries(chart_);
+        secondarySeries = new QSplineSeries(chart_);
         secondarySeries->setName(spec.secondaryLabel);
-        QPen secondaryPen(QColor(QStringLiteral("#ea580c")));
-        secondaryPen.setWidth(2);
+        QPen secondaryPen(QColor(QStringLiteral("#7C5CFF")));
+        secondaryPen.setWidthF(2.0);
         secondaryPen.setStyle(Qt::DashLine);
         secondarySeries->setPen(secondaryPen);
     }
@@ -463,8 +611,29 @@ void AnalyticsWidget::renderDeviceChart() {
         }
     }
 
+    auto attachHoverTooltip = [suffix = spec.unitSuffix](QSplineSeries *series, const QString &prefix) {
+        connect(series, &QXYSeries::hovered, series, [prefix, suffix](const QPointF &pt, bool state) {
+            if (!state) {
+                QToolTip::hideText();
+                return;
+            }
+            const QString timeStr = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(pt.x()))
+                                        .toLocalTime()
+                                        .toString(QStringLiteral("HH:mm:ss"));
+            QToolTip::showText(
+                QCursor::pos(),
+                QStringLiteral("%1\n%2 · %3%4")
+                    .arg(prefix, timeStr)
+                    .arg(pt.y(), 0, 'f', 1)
+                    .arg(suffix));
+        });
+    };
+
+    attachHoverTooltip(primarySeries, spec.primaryLabel);
     chart_->addSeries(primarySeries);
+
     if (secondarySeries != nullptr) {
+        attachHoverTooltip(secondarySeries, spec.secondaryLabel);
         chart_->addSeries(secondarySeries);
     }
 
@@ -475,8 +644,45 @@ void AnalyticsWidget::renderDeviceChart() {
             .arg(deviceName)
             .arg(dbCount)
             .arg(liveCount));
+    updateKpiLabel(devType, &merged.constLast());
 
     updateChartAxes(minTs, maxTs, minVal, maxVal, spec.yAxisTitle);
+}
+
+void AnalyticsWidget::updateKpiLabel(const QString &devType, const smarthome::net::DeviceTelemetry *latest) {
+    if (kpiLabel_ == nullptr) {
+        return;
+    }
+    if (latest == nullptr) {
+        kpiLabel_->setText(tr("Ожидание данных"));
+        return;
+    }
+    if (devType == QStringLiteral("Thermostat")) {
+        const QString mode = latest->mode.isEmpty() ? QStringLiteral("OFF") : latest->mode;
+        kpiLabel_->setText(
+            tr("Текущая: %1 °C  ·  Цель: %2 °C  ·  Режим: %3")
+                .arg(latest->currentTemperature, 0, 'f', 1)
+                .arg(latest->targetTemperature, 0, 'f', 1)
+                .arg(mode));
+        return;
+    }
+    if (devType == QStringLiteral("Hygrometer")) {
+        kpiLabel_->setText(tr("Влажность: %1 %").arg(latest->currentHumidity, 0, 'f', 1));
+        return;
+    }
+    if (devType == QStringLiteral("Plug")) {
+        kpiLabel_->setText(tr("Мощность: %1 Вт").arg(latest->currentPower, 0, 'f', 1));
+        return;
+    }
+    if (devType == QStringLiteral("Radiator")) {
+        kpiLabel_->setText(tr("Клапан: %1 %").arg(latest->currentValveLevel));
+        return;
+    }
+    if (devType == QStringLiteral("Lamp")) {
+        kpiLabel_->setText(tr("Яркость: %1 %").arg(latest->brightness));
+        return;
+    }
+    kpiLabel_->setText(formatStateSummary(*latest));
 }
 
 void AnalyticsWidget::updateChartAxes(qint64 minTsMs,
@@ -484,12 +690,20 @@ void AnalyticsWidget::updateChartAxes(qint64 minTsMs,
                                       double minVal,
                                       double maxVal,
                                       const QString &yTitle) {
+    const QColor gridColor(QStringLiteral("#EFECE6"));
+    const QColor axisTextColor(QStringLiteral("#6B7280"));
+    const QColor axisLineColor(QStringLiteral("#E5E7EB"));
+
     auto *xAxis = new QDateTimeAxis(chart_);
     const qint64 spanMs = maxTsMs - minTsMs;
     xAxis->setFormat(spanMs > 12LL * 3600LL * 1000LL
                          ? QStringLiteral("dd.MM HH:mm")
                          : QStringLiteral("HH:mm:ss"));
     xAxis->setTitleText(tr("Время"));
+    xAxis->setTitleBrush(QBrush(axisTextColor));
+    xAxis->setLabelsBrush(QBrush(axisTextColor));
+    xAxis->setGridLinePen(QPen(gridColor, 1));
+    xAxis->setLinePen(QPen(axisLineColor, 1));
     xAxis->setTickCount(6);
     if (minTsMs == maxTsMs) {
         xAxis->setRange(QDateTime::fromMSecsSinceEpoch(minTsMs - 30000),
@@ -501,6 +715,10 @@ void AnalyticsWidget::updateChartAxes(qint64 minTsMs,
 
     auto *yAxis = new QValueAxis(chart_);
     yAxis->setTitleText(yTitle);
+    yAxis->setTitleBrush(QBrush(axisTextColor));
+    yAxis->setLabelsBrush(QBrush(axisTextColor));
+    yAxis->setGridLinePen(QPen(gridColor, 1));
+    yAxis->setLinePen(QPen(axisLineColor, 1));
     if (qFuzzyCompare(minVal, maxVal)) {
         yAxis->setRange(minVal - 1.0, maxVal + 1.0);
     } else {

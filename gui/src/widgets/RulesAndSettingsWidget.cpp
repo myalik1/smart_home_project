@@ -3,8 +3,10 @@
 
 #include <QAbstractItemView>
 #include <QCheckBox>
-#include <QFormLayout>
-#include <QGroupBox>
+#include <QColor>
+#include <QFrame>
+#include <QGraphicsDropShadowEffect>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonDocument>
@@ -12,18 +14,97 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPushButton>
-#include <QSplitter>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
 
 namespace smarthome::ui {
 
+namespace {
+
+/**
+ * @brief Pill-shaped toggle switch backed by QCheckBox to keep test contracts intact.
+ */
+class ToggleSwitch final : public QCheckBox {
+public:
+    explicit ToggleSwitch(QWidget *parent = nullptr) : QCheckBox(parent) {
+        setCursor(Qt::PointingHandCursor);
+        setFixedSize(44, 24);
+    }
+
+    QSize sizeHint() const override {
+        return QSize(44, 24);
+    }
+
+protected:
+    bool hitButton(const QPoint &pos) const override {
+        return rect().contains(pos);
+    }
+
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+
+        const QRectF trackRect = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+        const qreal radius = trackRect.height() / 2.0;
+
+        QColor trackColor;
+        if (!isEnabled()) {
+            trackColor = QColor(0xe4, 0xe4, 0xe7);
+        } else if (isChecked()) {
+            trackColor = underMouse() ? QColor(0x69, 0x45, 0xff) : QColor(0x7c, 0x5c, 0xff);
+        } else {
+            trackColor = underMouse() ? QColor(0xc4, 0xc4, 0xcc) : QColor(0xd4, 0xd4, 0xd8);
+        }
+
+        p.setPen(Qt::NoPen);
+        p.setBrush(trackColor);
+        p.drawRoundedRect(trackRect, radius, radius);
+
+        const qreal thumbSize = 18.0;
+        const qreal margin = (height() - thumbSize) / 2.0;
+        const qreal thumbX = isChecked() ? (width() - thumbSize - margin) : margin;
+        const QRectF thumbRect(thumbX, margin, thumbSize, thumbSize);
+
+        p.setBrush(QColor(0xff, 0xff, 0xff));
+        p.drawEllipse(thumbRect);
+    }
+};
+
+void applySoftCardShadow(QWidget *card) {
+    auto *shadow = new QGraphicsDropShadowEffect(card);
+    shadow->setBlurRadius(20);
+    shadow->setOffset(0, 4);
+    shadow->setColor(QColor(24, 24, 27, 18));
+    card->setGraphicsEffect(shadow);
+}
+
+QFrame *createDiagTile(const QString &caption, QLabel *valueLabel, QWidget *parent) {
+    auto *tile = new QFrame(parent);
+    tile->setObjectName(QStringLiteral("diagTileCard"));
+
+    auto *cap = new QLabel(caption, tile);
+    cap->setObjectName(QStringLiteral("diagTileCaption"));
+
+    valueLabel->setWordWrap(true);
+
+    auto *layout = new QVBoxLayout(tile);
+    layout->setContentsMargins(12, 10, 12, 10);
+    layout->setSpacing(4);
+    layout->addWidget(cap);
+    layout->addWidget(valueLabel);
+    layout->addStretch(1);
+    return tile;
+}
+
+} // namespace
+
 RulesAndSettingsWidget::RulesAndSettingsWidget(const QUrl &initialGatewayUrl, QWidget *parent)
     : QWidget(parent)
     , rulesSummaryLabel_(new QLabel(tr("Всего правил: 0 | Активно: 0"), this))
-    , addRuleButton_(new QPushButton(tr("Добавить правило"), this))
+    , addRuleButton_(new QPushButton(tr("+ Добавить правило"), this))
     , refreshRulesButton_(new QPushButton(tr("Обновить"), this))
     , rulesTable_(new QTableWidget(this))
     , gatewayUrlEdit_(new QLineEdit(this))
@@ -35,26 +116,47 @@ RulesAndSettingsWidget::RulesAndSettingsWidget(const QUrl &initialGatewayUrl, QW
     , diagRulesPathLabel_(new QLabel(tr("—"), this))
     , diagClientsLabel_(new QLabel(tr("—"), this)) {
     auto *rootLayout = new QVBoxLayout(this);
-    rootLayout->setContentsMargins(12, 12, 12, 12);
-    rootLayout->setSpacing(10);
+    rootLayout->setContentsMargins(8, 4, 8, 8);
+    rootLayout->setSpacing(14);
+
+    auto *headerLayout = new QVBoxLayout();
+    headerLayout->setContentsMargins(4, 0, 4, 0);
+    headerLayout->setSpacing(2);
+    auto *title = new QLabel(tr("Правила и настройки"), this);
+    title->setObjectName(QStringLiteral("pageTitleLabel"));
+    auto *subtitle = new QLabel(tr("Сценарии автоматизации, адрес шлюза и диагностика системы"), this);
+    subtitle->setObjectName(QStringLiteral("pageSubtitleLabel"));
+    headerLayout->addWidget(title);
+    headerLayout->addWidget(subtitle);
+    rootLayout->addLayout(headerLayout);
 
     setupRulesSection(rootLayout);
     setupSettingsSection(rootLayout, initialGatewayUrl);
 }
 
 void RulesAndSettingsWidget::setupRulesSection(QVBoxLayout *rootLayout) {
-    auto *rulesGroup = new QGroupBox(tr("Правила автоматизации (data/rules.json)"), this);
-    rulesGroup->setObjectName(QStringLiteral("rulesSectionGroup"));
+    auto *rulesCard = new QFrame(this);
+    rulesCard->setObjectName(QStringLiteral("rulesSectionCard"));
+    applySoftCardShadow(rulesCard);
+
+    auto *cardTitle = new QLabel(tr("Правила автоматизации (data/rules.json)"), rulesCard);
+    cardTitle->setObjectName(QStringLiteral("sectionCardTitle"));
 
     rulesSummaryLabel_->setObjectName(QStringLiteral("rulesSummaryLabel"));
     addRuleButton_->setObjectName(QStringLiteral("addRuleButton"));
+    addRuleButton_->setCursor(Qt::PointingHandCursor);
     refreshRulesButton_->setObjectName(QStringLiteral("refreshRulesButton"));
+    refreshRulesButton_->setCursor(Qt::PointingHandCursor);
+
+    auto *titleCol = new QVBoxLayout();
+    titleCol->setSpacing(2);
+    titleCol->addWidget(cardTitle);
+    titleCol->addWidget(rulesSummaryLabel_);
 
     auto *toolbar = new QHBoxLayout();
-    toolbar->addWidget(rulesSummaryLabel_);
-    toolbar->addStretch(1);
-    toolbar->addWidget(addRuleButton_);
+    toolbar->addLayout(titleCol, 1);
     toolbar->addWidget(refreshRulesButton_);
+    toolbar->addWidget(addRuleButton_);
 
     rulesTable_->setObjectName(QStringLiteral("rulesTable"));
     rulesTable_->setColumnCount(7);
@@ -70,37 +172,53 @@ void RulesAndSettingsWidget::setupRulesSection(QVBoxLayout *rootLayout) {
     rulesTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     rulesTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     rulesTable_->setAlternatingRowColors(true);
+    rulesTable_->setShowGrid(false);
+    rulesTable_->setFrameShape(QFrame::NoFrame);
     rulesTable_->verticalHeader()->setVisible(false);
+    rulesTable_->verticalHeader()->setDefaultSectionSize(44);
     rulesTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     rulesTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     rulesTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     rulesTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     rulesTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
-    rulesTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
-    rulesTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
+    rulesTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Fixed);
+    rulesTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Fixed);
+    rulesTable_->setColumnWidth(5, 84);
+    rulesTable_->setColumnWidth(6, 114);
 
-    auto *groupLayout = new QVBoxLayout(rulesGroup);
-    groupLayout->setSpacing(8);
-    groupLayout->addLayout(toolbar);
-    groupLayout->addWidget(rulesTable_, 1);
+    auto *cardLayout = new QVBoxLayout(rulesCard);
+    cardLayout->setContentsMargins(18, 16, 18, 16);
+    cardLayout->setSpacing(12);
+    cardLayout->addLayout(toolbar);
+    cardLayout->addWidget(rulesTable_, 1);
 
-    rootLayout->addWidget(rulesGroup, 3);
+    rootLayout->addWidget(rulesCard, 3);
 
     connect(addRuleButton_, &QPushButton::clicked, this, &RulesAndSettingsWidget::onAddRuleClicked);
     connect(refreshRulesButton_, &QPushButton::clicked, this, &RulesAndSettingsWidget::refreshRulesRequested);
 }
 
 void RulesAndSettingsWidget::setupSettingsSection(QVBoxLayout *rootLayout, const QUrl &initialGatewayUrl) {
-    auto *settingsGroup = new QGroupBox(tr("Настройки подключения и информация"), this);
-    settingsGroup->setObjectName(QStringLiteral("settingsSectionGroup"));
+    auto *settingsCard = new QFrame(this);
+    settingsCard->setObjectName(QStringLiteral("settingsSectionCard"));
+    applySoftCardShadow(settingsCard);
+
+    auto *cardTitle = new QLabel(tr("Настройки подключения и диагностика шлюза"), settingsCard);
+    cardTitle->setObjectName(QStringLiteral("sectionCardTitle"));
 
     gatewayUrlEdit_->setObjectName(QStringLiteral("gatewayUrlEdit"));
     gatewayUrlEdit_->setPlaceholderText(QStringLiteral("http://127.0.0.1:8001"));
     setGatewayUrl(initialGatewayUrl);
 
     applyUrlButton_->setObjectName(QStringLiteral("applyGatewayUrlButton"));
+    applyUrlButton_->setCursor(Qt::PointingHandCursor);
+
+    auto *urlLabel = new QLabel(tr("URL шлюза:"), settingsCard);
+    urlLabel->setObjectName(QStringLiteral("filterFieldLabel"));
 
     auto *urlRow = new QHBoxLayout();
+    urlRow->setSpacing(10);
+    urlRow->addWidget(urlLabel);
     urlRow->addWidget(gatewayUrlEdit_, 1);
     urlRow->addWidget(applyUrlButton_);
 
@@ -113,17 +231,26 @@ void RulesAndSettingsWidget::setupSettingsSection(QVBoxLayout *rootLayout, const
     diagRulesPathLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     diagClientsLabel_->setObjectName(QStringLiteral("diagClientsValue"));
 
-    auto *form = new QFormLayout(settingsGroup);
-    form->setSpacing(6);
-    form->addRow(tr("URL шлюза:"), urlRow);
-    form->addRow(tr("Состояние шлюза:"), diagStatusLabel_);
-    form->addRow(tr("Статус MQTT:"), diagMqttLabel_);
-    form->addRow(tr("База SQLite:"), diagDbPathLabel_);
-    form->addRow(tr("Записей телеметрии:"), diagRecordsLabel_);
-    form->addRow(tr("Конфигурация правил:"), diagRulesPathLabel_);
-    form->addRow(tr("Подключения:"), diagClientsLabel_);
+    auto *diagGrid = new QGridLayout();
+    diagGrid->setSpacing(10);
+    diagGrid->addWidget(createDiagTile(tr("Состояние шлюза"), diagStatusLabel_, settingsCard), 0, 0);
+    diagGrid->addWidget(createDiagTile(tr("Статус MQTT"), diagMqttLabel_, settingsCard), 0, 1);
+    diagGrid->addWidget(createDiagTile(tr("Записей телеметрии"), diagRecordsLabel_, settingsCard), 0, 2);
+    diagGrid->addWidget(createDiagTile(tr("База SQLite"), diagDbPathLabel_, settingsCard), 1, 0);
+    diagGrid->addWidget(createDiagTile(tr("Конфигурация правил"), diagRulesPathLabel_, settingsCard), 1, 1);
+    diagGrid->addWidget(createDiagTile(tr("Подключения"), diagClientsLabel_, settingsCard), 1, 2);
+    for (int col = 0; col < 3; ++col) {
+        diagGrid->setColumnStretch(col, 1);
+    }
 
-    rootLayout->addWidget(settingsGroup, 1);
+    auto *cardLayout = new QVBoxLayout(settingsCard);
+    cardLayout->setContentsMargins(18, 16, 18, 16);
+    cardLayout->setSpacing(12);
+    cardLayout->addWidget(cardTitle);
+    cardLayout->addLayout(urlRow);
+    cardLayout->addLayout(diagGrid);
+
+    rootLayout->addWidget(settingsCard, 2);
 
     connect(applyUrlButton_, &QPushButton::clicked, this, &RulesAndSettingsWidget::onApplyGatewayUrlClicked);
     connect(gatewayUrlEdit_, &QLineEdit::returnPressed, this, &RulesAndSettingsWidget::onApplyGatewayUrlClicked);
@@ -299,14 +426,25 @@ void RulesAndSettingsWidget::onApplyGatewayUrlClicked() {
 }
 
 void RulesAndSettingsWidget::confirmAndDeleteRule(const QString &ruleId) {
-    const auto reply = QMessageBox::question(
-        this,
+    QMessageBox box(
+        QMessageBox::NoIcon,
         tr("Удаление правила"),
         tr("Вы действительно хотите удалить правило '%1'?").arg(ruleId),
         QMessageBox::Yes | QMessageBox::No,
-        QMessageBox::No);
+        this);
+    box.setDefaultButton(QMessageBox::No);
+    if (QAbstractButton *yesBtn = box.button(QMessageBox::Yes)) {
+        yesBtn->setText(tr("Удалить"));
+        yesBtn->setObjectName(QStringLiteral("confirmDeleteButton"));
+        yesBtn->setCursor(Qt::PointingHandCursor);
+    }
+    if (QAbstractButton *noBtn = box.button(QMessageBox::No)) {
+        noBtn->setText(tr("Отмена"));
+        noBtn->setObjectName(QStringLiteral("confirmCancelButton"));
+        noBtn->setCursor(Qt::PointingHandCursor);
+    }
 
-    if (reply == QMessageBox::Yes) {
+    if (box.exec() == QMessageBox::Yes) {
         emit deleteRuleRequested(ruleId);
     }
 }
@@ -333,7 +471,7 @@ void RulesAndSettingsWidget::renderRulesTable() {
         auto *checkLayout = new QHBoxLayout(checkHost);
         checkLayout->setContentsMargins(0, 0, 0, 0);
         checkLayout->setAlignment(Qt::AlignCenter);
-        auto *enabledCheck = new QCheckBox(checkHost);
+        auto *enabledCheck = new ToggleSwitch(checkHost);
         enabledCheck->setObjectName(QStringLiteral("ruleEnabledCheckBox"));
         enabledCheck->setChecked(rule.enabled);
         checkLayout->addWidget(enabledCheck);
@@ -347,10 +485,12 @@ void RulesAndSettingsWidget::renderRulesTable() {
 
         auto *delHost = new QWidget(rulesTable_);
         auto *delLayout = new QHBoxLayout(delHost);
-        delLayout->setContentsMargins(4, 2, 4, 2);
+        delLayout->setContentsMargins(6, 4, 6, 4);
         delLayout->setAlignment(Qt::AlignCenter);
         auto *deleteBtn = new QPushButton(tr("Удалить"), delHost);
         deleteBtn->setObjectName(QStringLiteral("deleteRuleButton"));
+        deleteBtn->setMinimumWidth(88);
+        deleteBtn->setCursor(Qt::PointingHandCursor);
         delLayout->addWidget(deleteBtn);
         rulesTable_->setCellWidget(row, 6, delHost);
 

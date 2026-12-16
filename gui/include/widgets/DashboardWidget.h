@@ -8,6 +8,9 @@
 #include <QVector>
 #include <QWidget>
 
+#include <optional>
+
+class QFrame;
 class QGridLayout;
 class QLabel;
 class QPushButton;
@@ -18,7 +21,7 @@ namespace smarthome::ui {
 class DeviceCardWidget;
 
 /**
- * @brief Main dashboard tab displaying all device cards and live telemetry updates.
+ * @brief Main dashboard tab displaying hero summary, quick scenarios, and device cards.
  */
 class DashboardWidget : public QWidget {
     Q_OBJECT
@@ -43,13 +46,17 @@ signals:
     void commandRequested(const QString &deviceName, const smarthome::net::CommandRequest &command);
 
 private:
+    QFrame *createHeroBanner();
     void checkDeviceTimeouts();
     void relayoutCards();
     void updateSummary();
+    void updateHeroSummary();
+    void trackEnvironmentMetrics(const smarthome::net::DeviceTelemetry &telemetry);
     DeviceCardWidget *getOrCreateCard(const QString &deviceName, const QString &deviceType);
 
     static QStringList orderedDeviceNames(const QHash<QString, DeviceCardWidget *> &cards);
 
+    QLabel *heroStatsLabel_ = nullptr;
     QLabel *summaryLabel_;
     QPushButton *refreshButton_;
     QWidget *gridHost_;
@@ -57,6 +64,8 @@ private:
     QTimer *onlineTimeoutTimer_;
     qint64 onlineTimeoutMs_ = 12000;
     QHash<QString, DeviceCardWidget *> cardsByName_;
+    std::optional<double> latestThermTemp_;
+    std::optional<double> latestHygroHumidity_;
 };
 
 } // namespace smarthome::ui
