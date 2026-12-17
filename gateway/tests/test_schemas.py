@@ -29,9 +29,16 @@ def test_command_numeric_requires_value_and_passes_out_of_range_for_cpp_clamp() 
     with pytest.raises(ValidationError):
         CommandRequest(command=CommandTypeEnum.SET_BRIGHTNESS)
 
-    # Дробное 80.0 для яркости приводится к int 80
+    # Дробное 80.0 для яркости и целое значение клапана приводятся к int
     cmd_lamp = CommandRequest(command=CommandTypeEnum.SET_BRIGHTNESS, value=80.0)
-    assert cmd_lamp.to_mqtt_payload() == {"command": "SET_BRIGHTNESS", "value": 80}
+    lamp_payload = cmd_lamp.to_mqtt_payload()
+    assert lamp_payload == {"command": "SET_BRIGHTNESS", "value": 80}
+    assert isinstance(lamp_payload["value"], int)
+
+    cmd_rad_int = CommandRequest(command=CommandTypeEnum.SET_VALVE_LEVEL, value=60.0)
+    rad_int_payload = cmd_rad_int.to_mqtt_payload()
+    assert rad_int_payload == {"command": "SET_VALVE_LEVEL", "value": 60}
+    assert isinstance(rad_int_payload["value"], int)
 
     # Значения вне диапазона (150.5) пропускаются для std::clamp в C++
     cmd_rad = CommandRequest(command=CommandTypeEnum.SET_VALVE_LEVEL, value=150.5)

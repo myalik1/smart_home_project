@@ -65,7 +65,10 @@ class CommandRequest(BaseModel):
         if self.command == CommandTypeEnum.SET_MODE and self.mode is not None:
             payload["mode"] = self.mode.value
         elif self.value is not None:
-            if self.command == CommandTypeEnum.SET_BRIGHTNESS and self.value.is_integer():
+            if (
+                self.command in (CommandTypeEnum.SET_BRIGHTNESS, CommandTypeEnum.SET_VALVE_LEVEL)
+                and self.value.is_integer()
+            ):
                 payload["value"] = int(self.value)
             else:
                 payload["value"] = self.value

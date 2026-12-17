@@ -47,12 +47,14 @@ QPushButton *createNavButton(const QString &text, QWidget *parent) {
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
-    : MainWindow(buildGatewayEndpoints(loadSavedGatewayOrigin()).first,
-                 buildGatewayEndpoints(loadSavedGatewayOrigin()).second,
-                 5000,
-                 parent) {
+    : MainWindow(buildGatewayEndpoints(loadSavedGatewayOrigin()), 5000, parent) {
     persistGatewayUrl_ = true;
 }
+
+MainWindow::MainWindow(const QPair<QUrl, QUrl> &endpoints,
+                       int healthPollIntervalMs,
+                       QWidget *parent)
+    : MainWindow(endpoints.first, endpoints.second, healthPollIntervalMs, parent) {}
 
 MainWindow::MainWindow(const QUrl &restBaseUrl,
                        const QUrl &wsUrl,
