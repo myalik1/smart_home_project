@@ -4,7 +4,9 @@
 #include "net/DtoModels.h"
 
 #include <QDialog>
+#include <QHash>
 #include <QStringList>
+#include <QVector>
 
 class QCheckBox;
 class QComboBox;
@@ -26,9 +28,14 @@ class AddRuleDialog : public QDialog {
     Q_OBJECT
 
 public:
+    explicit AddRuleDialog(const QVector<smarthome::net::DeviceStatus> &devices, QWidget *parent = nullptr);
     explicit AddRuleDialog(const QStringList &deviceNames, QWidget *parent = nullptr);
 
     smarthome::net::RuleItem buildRuleItem() const;
+
+    static QString inferDeviceType(const QString &deviceName);
+    static bool isControllableDeviceType(const QString &deviceType);
+    static QStringList allowedCommandsForDeviceType(const QString &deviceType);
 
     QLineEdit *idEdit() const { return idEdit_; }
     QComboBox *typeCombo() const { return typeCombo_; }
@@ -37,6 +44,10 @@ public:
     QCheckBox *repeatDailyCheckBox() const { return repeatDailyCheck_; }
     QTimeEdit *startTimeEdit() const { return startTimeEdit_; }
     QTimeEdit *endTimeEdit() const { return endTimeEdit_; }
+    QCheckBox *maintainStateCheckBox() const { return maintainStateCheck_; }
+    QComboBox *endCommandCombo() const { return endCommandCombo_; }
+    QDoubleSpinBox *endValueSpinBox() const { return endValueSpin_; }
+    QComboBox *endModeCombo() const { return endModeCombo_; }
     QSpinBox *intervalSecondsSpinBox() const { return intervalSecondsSpin_; }
     QSpinBox *maxTicksSpinBox() const { return maxTicksSpin_; }
     QDateTimeEdit *timestampDateTimeEdit() const { return timestampEdit_; }
@@ -56,10 +67,23 @@ signals:
 
 private:
     void onTypeChanged(const QString &type);
+    void onDeviceChanged(const QString &deviceName);
     void onCommandChanged(const QString &command);
+    void onEndCommandChanged(const QString &command);
     void onSubmitClicked();
     void showInlineError(const QString &message);
 
+    void updateCommandControls(const QString &command,
+                               QLabel *valueLabel,
+                               QDoubleSpinBox *valueSpin,
+                               QLabel *modeLabel,
+                               QComboBox *modeCombo,
+                               double defaultNonTempValue,
+                               double defaultTempValue) const;
+
+    QJsonObject buildCommandJson(const QComboBox *cmdCombo,
+                                 const QDoubleSpinBox *valSpin,
+                                 const QComboBox *modeCombo) const;
     QJsonObject buildActionCommandJson() const;
     QJsonObject buildEndActionCommandJson() const;
 
@@ -73,6 +97,12 @@ private:
     QTimeEdit *startTimeEdit_;
     QTimeEdit *endTimeEdit_;
     QCheckBox *windowRepeatDailyCheck_;
+    QCheckBox *maintainStateCheck_;
+    QComboBox *endCommandCombo_;
+    QLabel *endValueLabel_;
+    QDoubleSpinBox *endValueSpin_;
+    QLabel *endModeLabel_;
+    QComboBox *endModeCombo_;
     QSpinBox *intervalSecondsSpin_;
     QSpinBox *maxTicksSpin_;
     QDateTimeEdit *timestampEdit_;
@@ -87,6 +117,8 @@ private:
     QLabel *errorLabel_;
     QPushButton *createButton_;
     QPushButton *cancelButton_;
+
+    QHash<QString, QString> deviceTypes_;
 };
 
 } // namespace smarthome::ui

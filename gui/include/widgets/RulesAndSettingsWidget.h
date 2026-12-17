@@ -97,7 +97,7 @@ private:
     QLabel *diagClientsLabel_;
 
     QVector<smarthome::net::RuleItem> rules_;
-    QStringList deviceNames_;
+    QVector<smarthome::net::DeviceStatus> availableDevices_;
     QPointer<AddRuleDialog> activeDialog_;
     bool updatingTable_ = false;
 };
