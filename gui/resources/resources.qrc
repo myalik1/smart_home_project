@@ -2,5 +2,15 @@
     <qresource prefix="/">
         <file>styles/app.qss</file>
         <file>icons/smarthome-gui.png</file>
+        <file>icons/app_logo.png</file>
+        <file>icons/hero_room.png</file>
+        <file>icons/lamp.png</file>
+        <file>icons/thermostat.png</file>
+        <file>icons/plug.png</file>
+        <file>icons/radiator.png</file>
+        <file>icons/hygrometer.png</file>
+        <file>icons/chevron_down.png</file>
+        <file>icons/chevron_up.png</file>
+        <file>icons/check_white.png</file>
     </qresource>
 </RCC>

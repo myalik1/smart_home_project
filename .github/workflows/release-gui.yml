@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-linux-appimage:
@@ -51,6 +51,9 @@ jobs:
           (cd /tmp/appimage-check && "${GITHUB_WORKSPACE}/dist/SmartHomeGui.AppImage" --appimage-extract >/dev/null)
           test -x /tmp/appimage-check/squashfs-root/usr/bin/SmartHomeGui
           ls /tmp/appimage-check/squashfs-root/usr/lib/libQt6Core.so* >/dev/null
+          ls /tmp/appimage-check/squashfs-root/usr/lib/libQt6Charts.so* >/dev/null
+          ls /tmp/appimage-check/squashfs-root/usr/lib/libQt6WebSockets.so* >/dev/null
+          test -f /tmp/appimage-check/squashfs-root/usr/plugins/platforms/libqxcb.so
           rm -rf /tmp/appimage-check
 
       - name: Upload Linux AppImage artifact
@@ -96,10 +99,24 @@ jobs:
           $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
           try {
             $entries = $archive.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
-            foreach ($req in @("SmartHomeGui/SmartHomeGui.exe", "SmartHomeGui/Qt6Core.dll", "SmartHomeGui/Qt6Widgets.dll", "SmartHomeGui/Qt6Charts.dll", "SmartHomeGui/Qt6WebSockets.dll")) {
+            foreach ($req in @(
+              "SmartHomeGui/SmartHomeGui.exe",
+              "SmartHomeGui/Qt6Core.dll",
+              "SmartHomeGui/Qt6Gui.dll",
+              "SmartHomeGui/Qt6Widgets.dll",
+              "SmartHomeGui/Qt6Network.dll",
+              "SmartHomeGui/Qt6Charts.dll",
+              "SmartHomeGui/Qt6WebSockets.dll",
+              "SmartHomeGui/platforms/qwindows.dll",
+              "SmartHomeGui/vcruntime140.dll",
+              "SmartHomeGui/msvcp140.dll"
+            )) {
               if (-not ($entries -contains $req)) {
                 throw "Missing expected entry in ZIP: $req"
               }
+            }
+            if ($entries -contains "SmartHomeGui/vc_redist.x64.exe") {
+              throw "Unexpected vc_redist.x64.exe found in portable ZIP"
             }
           } finally {
             $archive.Dispose()
@@ -117,6 +134,8 @@ jobs:
       - build-windows-zip
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - name: Download release artifacts
         uses: actions/download-artifact@v4

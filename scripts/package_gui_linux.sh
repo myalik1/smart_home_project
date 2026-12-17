@@ -67,9 +67,12 @@ if [[ -z "${QMAKE_BIN}" ]]; then
     exit 1
 fi
 
+QT_LIB_DIR="$("${QMAKE_BIN}" -query QT_INSTALL_LIBS)"
+export LD_LIBRARY_PATH="${QT_LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 export APPIMAGE_EXTRACT_AND_RUN=1
+export NO_STRIP="${NO_STRIP:-true}"
 export QMAKE="${QMAKE_BIN}"
-export EXTRA_QT_PLUGINS="tls;platforms;styles;imageformats"
+export EXTRA_QT_PLUGINS="tls;imageformats"
 export OUTPUT="${OUTPUT_DIR}/SmartHomeGui.AppImage"
 export PATH="${TOOLS_DIR}:${PATH}"
 

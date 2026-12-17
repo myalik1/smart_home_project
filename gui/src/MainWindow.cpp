@@ -7,16 +7,23 @@
 #include "widgets/DashboardWidget.h"
 #include "widgets/RulesAndSettingsWidget.h"
 
+#include <QApplication>
+#include <QButtonGroup>
+#include <QColor>
 #include <QFile>
 #include <QFrame>
+#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSettings>
+#include <QStackedWidget>
 #include <QStatusBar>
 #include <QStyle>
-#include <QTabWidget>
 #include <QTimer>
+#include <QVBoxLayout>
 
 namespace {
 
@@ -26,6 +33,15 @@ QUrl loadSavedGatewayOrigin() {
         QStringLiteral("gateway/url"),
         QStringLiteral("http://127.0.0.1:8001")).toString().trimmed();
     return QUrl(saved.isEmpty() ? QStringLiteral("http://127.0.0.1:8001") : saved);
+}
+
+QPushButton *createNavButton(const QString &text, QWidget *parent) {
+    auto *btn = new QPushButton(text, parent);
+    btn->setObjectName(QStringLiteral("sidebarNavButton"));
+    btn->setCheckable(true);
+    btn->setCursor(Qt::PointingHandCursor);
+    btn->setMinimumHeight(42);
+    return btn;
 }
 
 } // namespace
@@ -58,7 +74,11 @@ MainWindow::MainWindow(const QUrl &restBaseUrl,
     , wsStatusLabel_(new QLabel(this))
     , healthPollIntervalMs_(qMax(500, healthPollIntervalMs)) {
     ui->setupUi(this);
+    if (qApp != nullptr && qApp->windowIcon().isNull()) {
+        qApp->setWindowIcon(QIcon(QStringLiteral(":/icons/app_logo.png")));
+    }
     loadStylesheet();
+    setupSidebar();
     setupAlertBanner();
     setupDashboardTab();
     setupAnalyticsTab();
@@ -92,33 +112,97 @@ QString MainWindow::alertBannerText() const {
     return alertLabel_->text();
 }
 
+void MainWindow::setupSidebar() {
+    auto *shadow = new QGraphicsDropShadowEffect(ui->sidebarFrame);
+    shadow->setBlurRadius(24);
+    shadow->setOffset(0, 4);
+    shadow->setColor(QColor(24, 24, 27, 18));
+    ui->sidebarFrame->setGraphicsEffect(shadow);
+
+    auto *brandLayout = new QHBoxLayout();
+    brandLayout->setSpacing(10);
+    brandLayout->setContentsMargins(4, 0, 4, 10);
+
+    auto *logoIcon = new QLabel(ui->sidebarFrame);
+    logoIcon->setObjectName(QStringLiteral("sidebarLogoIcon"));
+    logoIcon->setFixedSize(36, 36);
+    logoIcon->setAlignment(Qt::AlignCenter);
+    const QPixmap logoPix(QStringLiteral(":/icons/app_logo.png"));
+    if (!logoPix.isNull()) {
+        logoIcon->setPixmap(logoPix.scaled(36, 36, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    }
+
+    auto *brandTitle = new QLabel(tr("Умный дом"), ui->sidebarFrame);
+    brandTitle->setObjectName(QStringLiteral("sidebarTitle"));
+
+    brandLayout->addWidget(logoIcon);
+    brandLayout->addWidget(brandTitle, 1);
+    ui->sidebarLayout->addLayout(brandLayout);
+
+    navGroup_ = new QButtonGroup(this);
+    navGroup_->setExclusive(true);
+
+    navDashboardBtn_ = createNavButton(tr("Мой дом"), ui->sidebarFrame);
+    navAnalyticsBtn_ = createNavButton(tr("Аналитика"), ui->sidebarFrame);
+    navRulesBtn_ = createNavButton(tr("Правила и настройки"), ui->sidebarFrame);
+    navDashboardBtn_->setChecked(true);
+
+    navGroup_->addButton(navDashboardBtn_, 0);
+    navGroup_->addButton(navAnalyticsBtn_, 1);
+    navGroup_->addButton(navRulesBtn_, 2);
+
+    ui->sidebarLayout->addWidget(navDashboardBtn_);
+    ui->sidebarLayout->addWidget(navAnalyticsBtn_);
+    ui->sidebarLayout->addWidget(navRulesBtn_);
+    ui->sidebarLayout->addStretch(1);
+
+    auto *divider = new QFrame(ui->sidebarFrame);
+    divider->setObjectName(QStringLiteral("sidebarDivider"));
+    divider->setFrameShape(QFrame::HLine);
+    divider->setFixedHeight(1);
+    ui->sidebarLayout->addWidget(divider);
+
+    auto *statusHeader = new QLabel(tr("ПОДКЛЮЧЕНИЯ"), ui->sidebarFrame);
+    statusHeader->setObjectName(QStringLiteral("sidebarStatusTitle"));
+    ui->sidebarLayout->addWidget(statusHeader);
+
+    auto *statusListLayout = new QVBoxLayout();
+    statusListLayout->setSpacing(6);
+    statusListLayout->setContentsMargins(0, 2, 0, 0);
+    statusListLayout->addWidget(gatewayStatusLabel_);
+    statusListLayout->addWidget(mqttStatusLabel_);
+    statusListLayout->addWidget(wsStatusLabel_);
+    ui->sidebarLayout->addLayout(statusListLayout);
+}
+
 void MainWindow::setupAlertBanner() {
     alertBanner_->setObjectName(QStringLiteral("alertBanner"));
     alertLabel_->setObjectName(QStringLiteral("alertBannerLabel"));
     alertLabel_->setWordWrap(true);
     alertCloseButton_->setObjectName(QStringLiteral("alertBannerClose"));
+    alertCloseButton_->setCursor(Qt::PointingHandCursor);
 
     auto *bannerLayout = new QHBoxLayout(alertBanner_);
-    bannerLayout->setContentsMargins(12, 8, 12, 8);
+    bannerLayout->setContentsMargins(16, 10, 14, 10);
     bannerLayout->addWidget(alertLabel_, 1);
     bannerLayout->addWidget(alertCloseButton_);
 
     connect(alertCloseButton_, &QPushButton::clicked, this, &MainWindow::hideAlertBanner);
 
     alertBanner_->hide();
-    ui->verticalLayout->insertWidget(1, alertBanner_);
+    ui->contentLayout->insertWidget(0, alertBanner_);
 }
 
 void MainWindow::setupDashboardTab() {
-    ui->dashboardTabLayout->addWidget(dashboardWidget_);
+    ui->dashboardPageLayout->addWidget(dashboardWidget_);
 }
 
 void MainWindow::setupAnalyticsTab() {
-    ui->analyticsTabLayout->addWidget(analyticsWidget_);
+    ui->analyticsPageLayout->addWidget(analyticsWidget_);
 }
 
 void MainWindow::setupRulesSettingsTab() {
-    ui->rulesSettingsTabLayout->addWidget(rulesSettingsWidget_);
+    ui->rulesSettingsPageLayout->addWidget(rulesSettingsWidget_);
 }
 
 void MainWindow::setupStatusBarIndicators() {
@@ -126,13 +210,13 @@ void MainWindow::setupStatusBarIndicators() {
     mqttStatusLabel_->setObjectName(QStringLiteral("statusBadge"));
     wsStatusLabel_->setObjectName(QStringLiteral("statusBadge"));
 
-    updateBadgeState(gatewayStatusLabel_, tr("Шлюз: проверка..."), QStringLiteral("warn"));
-    updateBadgeState(mqttStatusLabel_, tr("MQTT: —"), QStringLiteral("warn"));
-    updateBadgeState(wsStatusLabel_, tr("WS: подключение..."), QStringLiteral("warn"));
+    gatewayStatusLabel_->setWordWrap(false);
+    mqttStatusLabel_->setWordWrap(false);
+    wsStatusLabel_->setWordWrap(false);
 
-    statusBar()->addPermanentWidget(gatewayStatusLabel_);
-    statusBar()->addPermanentWidget(mqttStatusLabel_);
-    statusBar()->addPermanentWidget(wsStatusLabel_);
+    updateBadgeState(gatewayStatusLabel_, tr("● Шлюз: проверка..."), QStringLiteral("warn"));
+    updateBadgeState(mqttStatusLabel_, tr("● MQTT: —"), QStringLiteral("warn"));
+    updateBadgeState(wsStatusLabel_, tr("● WS: подключение..."), QStringLiteral("warn"));
 }
 
 void MainWindow::setupConnections() {
@@ -201,11 +285,15 @@ void MainWindow::setupConnections() {
                 statusBar()->showMessage(msg, 5000);
             });
 
-    connect(ui->mainTabWidget, &QTabWidget::currentChanged, this, [this](int idx) {
-        QWidget *tab = ui->mainTabWidget->widget(idx);
-        if (tab == ui->analyticsTab) {
+    connect(navGroup_, &QButtonGroup::idClicked, this, [this](int id) {
+        ui->mainStackedWidget->setCurrentIndex(id);
+    });
+
+    connect(ui->mainStackedWidget, &QStackedWidget::currentChanged, this, [this](int idx) {
+        QWidget *page = ui->mainStackedWidget->widget(idx);
+        if (page == ui->analyticsPage) {
             analyticsWidget_->requestRefresh();
-        } else if (tab == ui->rulesSettingsTab) {
+        } else if (page == ui->rulesSettingsPage) {
             apiClient_->getRules();
             apiClient_->getHealth();
         }
@@ -297,15 +385,15 @@ void MainWindow::onHealthReceived(const smarthome::net::HealthStatus &health) {
     gatewayOnline_ = true;
 
     const QString gwText = health.version.isEmpty()
-        ? tr("Шлюз: Online")
-        : tr("Шлюз: Online (v%1)").arg(health.version);
+        ? tr("● Шлюз: Online")
+        : tr("● Шлюз: Online (v%1)").arg(health.version);
     updateBadgeState(gatewayStatusLabel_, gwText, QStringLiteral("ok"));
 
     if (health.mqttConnected) {
-        updateBadgeState(mqttStatusLabel_, tr("MQTT: Подключён"), QStringLiteral("ok"));
+        updateBadgeState(mqttStatusLabel_, tr("● MQTT: Подключён"), QStringLiteral("ok"));
         hideAlertBanner();
     } else {
-        updateBadgeState(mqttStatusLabel_, tr("MQTT: Отключён"), QStringLiteral("error"));
+        updateBadgeState(mqttStatusLabel_, tr("● MQTT: Отключён"), QStringLiteral("error"));
     }
 
     if (health.registeredDevicesCount > 0) {
@@ -336,33 +424,33 @@ void MainWindow::onApiRequestFailed(const QString &endpoint, int httpStatus, con
         showAlertBanner(msg);
         statusBar()->showMessage(msg, 6000);
         if (endpoint != QStringLiteral("/health")) {
-            updateBadgeState(mqttStatusLabel_, tr("MQTT: Отключён"), QStringLiteral("error"));
+            updateBadgeState(mqttStatusLabel_, tr("● MQTT: Отключён"), QStringLiteral("error"));
             return;
         }
     }
 
     if (endpoint == QStringLiteral("/health") || httpStatus == 0) {
         gatewayOnline_ = false;
-        updateBadgeState(gatewayStatusLabel_, tr("Шлюз: Offline"), QStringLiteral("error"));
-        updateBadgeState(mqttStatusLabel_, tr("MQTT: Неизвестно"), QStringLiteral("warn"));
+        updateBadgeState(gatewayStatusLabel_, tr("● Шлюз: Offline"), QStringLiteral("error"));
+        updateBadgeState(mqttStatusLabel_, tr("● MQTT: Неизвестно"), QStringLiteral("warn"));
         rulesSettingsWidget_->setGatewayOffline();
     }
     statusBar()->showMessage(tr("Ошибка %1: %2").arg(endpoint, errorMessage), 5000);
 }
 
 void MainWindow::onWsConnected() {
-    updateBadgeState(wsStatusLabel_, tr("WS: Подключён"), QStringLiteral("ok"));
+    updateBadgeState(wsStatusLabel_, tr("● WS: Подключён"), QStringLiteral("ok"));
     if (dashboardWidget_->deviceCount() == 0) {
         apiClient_->getDevices();
     }
 }
 
 void MainWindow::onWsDisconnected() {
-    updateBadgeState(wsStatusLabel_, tr("WS: Отключён"), QStringLiteral("error"));
+    updateBadgeState(wsStatusLabel_, tr("● WS: Отключён"), QStringLiteral("error"));
 }
 
 void MainWindow::onWsReconnecting(int attempt, int /*delayMs*/) {
-    updateBadgeState(wsStatusLabel_, tr("WS: Повтор #%1").arg(attempt), QStringLiteral("warn"));
+    updateBadgeState(wsStatusLabel_, tr("● WS: Повтор #%1").arg(attempt), QStringLiteral("warn"));
 }
 
 void MainWindow::showAlertBanner(const QString &message) {
