@@ -66,6 +66,9 @@ private slots:
     void onWsReconnecting(int attempt, int delayMs);
 
 private:
+    MainWindow(const QPair<QUrl, QUrl> &endpoints,
+               int healthPollIntervalMs,
+               QWidget *parent);
     void setupSidebar();
     void setupAlertBanner();
     void setupDashboardTab();
