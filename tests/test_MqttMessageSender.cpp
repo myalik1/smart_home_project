@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <future>
 
 TEST(MqttMessageSenderTest, TopicMatchesFilterHandlesExactAndWildcards) {
     EXPECT_TRUE(MqttMessageSender::topicMatchesFilter("home/lamp1/set", "home/lamp1/set"));
@@ -89,4 +90,37 @@ TEST(MqttMessageSenderTest, CancelConnectStopsUnlimitedRetryLoopCleanly) {
     connector.join();
 
     EXPECT_FALSE(sender.isConnected());
+}
+
+class TestableMqttMessageSender : public MqttMessageSender {
+public:
+    using MqttMessageSender::MqttMessageSender;
+
+    void injectIncomingMessage(const std::string& topic, const std::string& payload) {
+        message_arrived(mqtt::make_message(topic, payload));
+    }
+};
+
+TEST(MqttMessageSenderTest, DispatchesCallbacksAsynchronouslyOffCallbackThread) {
+    TestableMqttMessageSender sender("tcp://127.0.0.1:19999", "test_async_dispatch");
+
+    std::promise<std::thread::id> callbackThreadPromise;
+    auto callbackThreadFuture = callbackThreadPromise.get_future();
+    std::string receivedPayload;
+
+    sender.subscribe("home/lamp1/set", [&](const std::string&, const std::string& payload) {
+        receivedPayload = payload;
+        EXPECT_FALSE(sender.isConnected());
+        sender.sendMessage("home/lamp1", R"({"isOn":true})");
+        callbackThreadPromise.set_value(std::this_thread::get_id());
+    });
+
+    const auto callerThreadId = std::this_thread::get_id();
+    sender.injectIncomingMessage("home/lamp1/set", R"({"command":"ON"})");
+
+    ASSERT_EQ(callbackThreadFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_NE(callbackThreadFuture.get(), callerThreadId);
+    EXPECT_EQ(receivedPayload, R"({"command":"ON"})");
+
+    sender.disconnect();
 }

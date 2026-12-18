@@ -7,9 +7,11 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -48,6 +50,14 @@ protected:
     void delivery_complete(mqtt::delivery_token_ptr token) override;
 
 private:
+    struct IncomingMessage {
+        std::string topic;
+        std::string payload;
+    };
+
+    void startDispatcher();
+    void stopDispatcher();
+    void dispatchLoop();
     void resubscribeAllAsync();
 
     std::string serverAddress_;
@@ -64,6 +74,12 @@ private:
 
     mutable std::mutex subscribersMutex_;
     std::unordered_map<std::string, MessageCallback> subscribers_;
+
+    std::mutex incomingMutex_;
+    std::condition_variable incomingCv_;
+    std::deque<IncomingMessage> incomingQueue_;
+    bool dispatchStop_{false};
+    std::thread dispatchThread_;
 
     // Declared last so Paho client tears down before mutexes and subscriber map
     mqtt::async_client client_;
