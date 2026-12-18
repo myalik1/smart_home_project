@@ -1,46 +1,45 @@
 # Документация Smart Home API Gateway (v1.0.0)
 
-Сетевой шлюз на базе FastAPI обеспечивает двустороннюю связь между клиентским приложением (C++/Qt GUI), брокером сообщений MQTT (Mosquitto), базой данных исторической телеметрии SQLite (`data/smart_home.db`) и конфигурацией правил автоматизации (`data/rules.json`).
+Сетевой шлюз на базе **FastAPI** обеспечивает двустороннюю связь между клиентскими приложениями (включая Qt 6 клиент `SmartHomeGui`), брокером сообщений **MQTT (Mosquitto)**, базой данных исторической телеметрии **SQLite** (`data/smart_home.db`) и конфигурацией правил автоматизации (`data/rules.json`).
+
+---
 
 ## 1. Базовые параметры подключения
 
-* **Базовый URL (REST API):** `http://127.0.0.1:8001` (или порт, заданный в `gateway/config.py` / `.env`)
+- **Базовый URL (REST API):** `http://127.0.0.1:8001` (переопределяется через `HOST` / `PORT` в окружении или `gateway/.env`)
+- **Префикс REST API:** `/api/v1`
+- **Базовый URL (WebSocket):** `ws://127.0.0.1:8001/ws/telemetry` (алиас: `ws://127.0.0.1:8001/api/v1/ws/telemetry`)
+- **Формат данных:** `application/json` (кодировка `UTF-8`)
+- **Стиль именования полей DTO:** `camelCase` (совместим с JSON-пакетами C++ устройств и Qt-клиента)
+- **Интерактивная документация:**
+  - Swagger UI: `http://127.0.0.1:8001/docs`
+  - ReDoc: `http://127.0.0.1:8001/redoc`
 
-* **Префикс API:** `/api/v1`
-
-* **Базовый URL (WebSocket):** `ws://127.0.0.1:8001/ws/telemetry` (алиас: `ws://127.0.0.1:8001/api/v1/ws/telemetry`)
-
-* **Формат данных:** `application/json` (кодировка `UTF-8`)
-
-* **Стиль именования полей в DTO:** `camelCase` (полностью совместим с JSON-пакетами C++ микро-приложений)
-
-* **Интерактивная документация (Swagger UI):** `http://127.0.0.1:8001/docs`
-
-* **Альтернативная документация (ReDoc):** `http://127.0.0.1:8001/redoc`
-
-### Предустановленные устройства в системе
+### Предустановленные устройства
 
 При старте шлюз автоматически регистрирует 5 штатных устройств проекта:
 
-| Имя (`deviceName`) | Тип (`deviceType`) | Топик телеметрии (`topic`) | Топик команд | 
-| ----- | ----- | ----- | ----- | 
-| `Lamp1` | `Lamp` | `home/lamp1` | `home/lamp1/set` | 
-| `Plug1` | `Plug` | `home/plug1` | `home/plug1/set` | 
-| `Rad1` | `Radiator` | `home/radiator1` | `home/radiator1/set` | 
-| `Therm1` | `Thermostat` | `home/therm1` | `home/therm1/set` | 
-| `Hygro1` | `Hygrometer` | `home/hygro1` | `home/hygro1/set` | 
+| Имя (`deviceName`) | Тип (`deviceType`) | Топик телеметрии (`topic`) | Топик команд |
+| :--- | :--- | :--- | :--- |
+| `Lamp1` | `Lamp` | `home/lamp1` | `home/lamp1/set` |
+| `Plug1` | `Plug` | `home/plug1` | `home/plug1/set` |
+| `Rad1` | `Radiator` | `home/radiator1` | `home/radiator1/set` |
+| `Therm1` | `Thermostat` | `home/therm1` | `home/therm1/set` |
+| `Hygro1` | `Hygrometer` | `home/hygro1` | `home/hygro1/set` |
+
+---
 
 ## 2. Базовые модели данных (DTO)
 
 ### 2.1. Объект телеметрии (`DeviceTelemetrySchema`)
 
-Единый универсальный объект показателей устройства. Возвращается внутри карточек устройств, в ответах истории из SQLite и в потоке WebSocket.
+Универсальный объект показателей устройства. Возвращается внутри карточек устройств, в ответах истории из SQLite и в потоке WebSocket.
 
-```
+```json
 {
   "deviceName": "Therm1",
   "deviceType": "Thermostat",
-  "serialNumber": "SN-Therm1",
+  "serialNumber": "T-01",
   "timestamp": 1762605000123,
   "timestampIso": "2025-11-08T12:30:00.123000+00:00",
   "isOn": true,
@@ -54,104 +53,83 @@
   "currentValveLevel": 0,
   "mode": "HEAT"
 }
-
 ```
 
-**Описание полей `DeviceTelemetrySchema`:**
+**Описание полей:**
 
-* `deviceName` (`string`) — уникальное системное имя прибора (`Lamp1`, `Therm1` и т.д.).
-
-* `deviceType` (`string`) — тип устройства (`Lamp`, `Plug`, `Radiator`, `Thermostat`, `Hygrometer`, `Unknown`).
-
-* `serialNumber` (`string`, *nullable*) — серийный номер прибора.
-
-* `timestamp` (`int64`) — время фиксации состояния в формате Unix Epoch **в миллисекундах (UTC)**.
-
-* `timestampIso` (`string`, *nullable*) — автоматически вычисляемая строка даты/времени в формате ISO-8601 UTC (удобно для отображения в UI).
-
-* `isOn` (`bool`) — включено ли питание устройства (`true` / `false`).
-
-* `currentTemperature` (`float`) — текущая температура в °C (актуально для `Thermostat`, `Radiator`, `Hygrometer`).
-
-* `targetTemperature` (`float`) — целевая температура в °C (для `Thermostat`).
-
-* `currentHumidity` (`float`) — текущая влажность воздуха в `%` (для `Hygrometer`).
-
-* `currentPower` (`float`) — текущая потребляемая мощность в Ваттах (для `Plug`).
-
-* `brightness` (`int`) — уровень яркости от `0` до `100` (для `Lamp`).
-
-* `valveLevel`, `targetValveLevel`, `currentValveLevel` (`int`) — степень открытия клапана радиатора от `0` до `100` (для `Radiator`, все три поля синхронизированы).
-
-* `mode` (`string`) — режим работы термостата: `"OFF"`, `"COOL"`, `"HEAT"`.
+- `deviceName` (`string`) — уникальное системное имя устройства (`Lamp1`, `Therm1` и т.д.).
+- `deviceType` (`string`) — тип устройства (`Lamp`, `Plug`, `Radiator`, `Thermostat`, `Hygrometer`, `Unknown`).
+- `serialNumber` (`string | null`, по умолчанию `""`) — серийный номер прибора.
+- `timestamp` (`int64`) — временная метка в формате Unix Epoch **в миллисекундах (UTC)**.
+- `timestampIso` (`string | null`) — строка даты/времени в формате ISO-8601 UTC (вычисляется автоматически из `timestamp`, если не передана).
+- `isOn` (`bool`) — состояние питания устройства. Для `Thermostat` при отсутствии `isOn` во входящем JSON значение вычисляется автоматически по `mode` (`true` при `HEAT`/`COOL`, `false` при `OFF`).
+- `currentTemperature` (`float`) — текущая температура в °C (`Thermostat`).
+- `targetTemperature` (`float`) — целевая температура в °C (`Thermostat`).
+- `currentHumidity` (`float`) — текущая влажность воздуха в `%` (`Hygrometer`; поддерживается входящий алиас `humidity`).
+- `currentPower` (`float`) — текущая потребляемая мощность в Ваттах (`Plug`).
+- `brightness` (`int`) — уровень яркости `0..100` (`Lamp`).
+- `valveLevel`, `currentValveLevel`, `targetValveLevel` (`int`) — положение клапана радиатора `0..100` (`Radiator`). При нормализации `valveLevel` отслеживает `currentValveLevel` (или `targetValveLevel`, если текущий уровень не передан), а legacy-поле `valveLevel` заполняет отсутствующие `currentValveLevel` / `targetValveLevel`.
+- `mode` (`string`) — режим работы термостата: `"OFF"`, `"HEAT"`, `"COOL"`.
 
 ### 2.2. Карточка состояния устройства (`DeviceStatusResponse`)
 
-Обертка над телеметрией, содержащая метаданные подключения прибора к брокеру.
+Обёртка над телеметрией с метаданными сетевого статуса:
 
-```
+```json
 {
   "deviceName": "Lamp1",
   "deviceType": "Lamp",
   "topic": "home/lamp1",
   "isOnline": true,
   "lastSeenMs": 1762605000123,
-  "telemetry": { ...DeviceTelemetrySchema... }
+  "telemetry": { "...DeviceTelemetrySchema..." }
 }
-
 ```
 
-**Важная логика жизненного цикла для GUI:**
+**Логика статуса `isOnline`:**
 
-1. При запуске шлюза он подгружает последние известные показатели каждого устройства из SQLite. В этот момент поле `telemetry` и `lastSeenMs` уже заполнены историческими данными (чтобы интерфейс не был пустым), но **`isOnline` равен `false`**.
+1. При старте шлюз предзагружает последние известные состояния из SQLite: `telemetry` и `lastSeenMs` заполнены историческими данными, но **`isOnline` равен `false`**.
+2. После получения живого MQTT-сообщения в текущей сессии флаг **`isOnline` переходит в `true`**. Если новые сообщения (включая `DeviceHeartbeat`) не приходят дольше `device_online_timeout_sec` (по умолчанию **10 секунд**), статус автоматически сбрасывается в `false`.
+3. Если устройство никогда не публиковало данные и отсутствует в БД, `telemetry` и `lastSeenMs` равны `null`, а `isOnline` — `false`.
 
-2. Как только микро-приложение устройства присылает живой пакет по MQTT в текущей сессии шлюза, флаг **`isOnline` становится `true`**. Если новые пакеты не поступают дольше `device_online_timeout_sec` (по умолчанию **10 секунд**), статус автоматически возвращается в `false`.
-
-3. Если устройство вообще ни разу в жизни не запускалось и записей в БД нет, поле `telemetry` и `lastSeenMs` будут равны `null`, а `isOnline` — `false`.
+---
 
 ## 3. Системные эндпоинты (`System`)
 
 ### `GET /api/v1/health` (алиас: `GET /health`)
 
-Проверка работоспособности шлюза, статуса подключения к MQTT-брокеру Mosquitto, наличия файла БД SQLite и количества активных клиентов.
+Возвращает диагностическую сводку о состоянии шлюза, подключении к Mosquitto, базе данных SQLite, активных устройствах и WebSocket-клиентах.
 
-* **Параметры запроса:** нет.
+- **Код успеха:** `200 OK`
 
-* **Код успеха:** `200 OK`
-
-* **Пример ответа:**
-
-```
+```json
 {
   "status": "ok",
   "service": "Smart Home API Gateway",
   "version": "1.0.0",
-  "mqtt_broker": "localhost:1883",
+  "mqtt_broker": "mosquitto:1883",
   "mqtt_connected": true,
-  "sqlite_db_path": "/home/kirill/ppois-project/smart_home_project/data/smart_home.db",
+  "sqlite_db_path": "/app/data/smart_home.db",
   "sqlite_db_exists": true,
   "telemetry_records_count": 482,
-  "rules_config_path": "/home/kirill/ppois-project/smart_home_project/data/rules.json",
+  "rules_config_path": "/app/data/rules.json",
   "registered_devices_count": 5,
-  "online_devices": ["Lamp1", "Therm1"],
+  "online_devices": ["Lamp1", "Plug1", "Rad1", "Therm1", "Hygro1"],
   "active_ws_clients": 1
 }
-
 ```
+
+---
 
 ## 4. Управление устройствами (`Devices`)
 
 ### 4.1. `GET /api/v1/devices`
 
-Возвращает список всех зарегистрированных устройств с их текущим состоянием из оперативного кэша шлюза. Используется для первичной отрисовки главного дашборда в Qt.
+Возвращает массив `DeviceStatusResponse` по всем зарегистрированным устройствам из оперативного кэша шлюза.
 
-* **Параметры запроса:** нет.
+- **Код успеха:** `200 OK`
 
-* **Код успеха:** `200 OK`
-
-* **Формат ответа:** JSON-массив объектов `DeviceStatusResponse`.
-
-```
+```json
 [
   {
     "deviceName": "Lamp1",
@@ -162,7 +140,7 @@
     "telemetry": {
       "deviceName": "Lamp1",
       "deviceType": "Lamp",
-      "serialNumber": null,
+      "serialNumber": "L-01",
       "timestamp": 1762605010500,
       "timestampIso": "2025-11-08T12:30:10.500000+00:00",
       "isOn": true,
@@ -178,175 +156,131 @@
     }
   }
 ]
-
 ```
 
 ### 4.2. `GET /api/v1/devices/{device_name}`
 
-Возвращает карточку состояния одного конкретного устройства по его системному имени.
+Возвращает объект `DeviceStatusResponse` для одного устройства.
 
-* **Path-параметры:**
-
-  * `device_name` (`string`, обязательный) — имя прибора, чувствительное к регистру (например, `Lamp1`, `Plug1`, `Rad1`, `Therm1`, `Hygro1`).
-
-* **Коды ответа:**
-
-  * `200 OK` — возвращает объект `DeviceStatusResponse`.
-
-  * `404 Not Found` — устройство с таким именем не зарегистрировано:
-
-```
-{
-  "detail": "Device 'UnknownDev' not found"
-}
-
-```
+- **Path-параметры:** `device_name` (`string`, регистрозависимый: `Lamp1`, `Plug1`, `Rad1`, `Therm1`, `Hygro1`).
+- **Коды ответа:**
+  - `200 OK` — объект `DeviceStatusResponse`.
+  - `404 Not Found` — `{"detail": "Device 'UnknownDev' not found"}`.
 
 ### 4.3. `POST /api/v1/devices/{device_name}/command`
 
-Валидирует и отправляет команду управления конкретному устройству через MQTT-топик `<topic>/set` (с `QoS = 1`).
+Валидирует команду по схеме `CommandRequest` и публикует JSON-пейлоад в топик `<topic>/set` (QoS `1`).
 
-* **Path-параметры:**
+- **Path-параметры:** `device_name` (`string`, обязательный).
+- **Тело запроса (`CommandRequest`):**
 
-  * `device_name` (`string`, обязательный) — имя целевого устройства (`Lamp1`, `Plug1`, `Rad1`, `Therm1`, `Hygro1`).
-
-* **Тело запроса (`CommandRequest`):**
-
-```
+```json
 {
   "command": "SET_BRIGHTNESS",
   "value": 75,
   "mode": null
 }
-
 ```
 
-#### Справочник допустимых команд и правил валидации:
+#### Справочник команд (`CommandTypeEnum`)
 
-| Значение `command` | Целевые устройства | Обязательные поля в JSON | Примечание для разработчика GUI | 
-| ----- | ----- | ----- | ----- | 
-| `"ON"` | Все устройства | Только `"command"` | Включает устройство | 
-| `"OFF"` | Все устройства | Только `"command"` | Выключает устройство | 
-| `"SET_BRIGHTNESS"` | `Lamp1` | `"command"`, `"value"` (`int`/`float`) | Приводится к `int` (штатный диапазон `0..100`, C++ ядро делает `std::clamp`) | 
-| `"SET_VALVE_LEVEL"` | `Rad1` | `"command"`, `"value"` (`int`/`float`) | Уровень открытия клапана `0..100` | 
-| `"SET_TEMPERATURE"` | `Therm1` | `"command"`, `"value"` (`float`) | Целевая температура в °C (например, `22.5`) | 
-| `"SET_MODE"` | `Therm1` | `"command"`, `"mode"` (`string`) | Допустимые значения `mode`: `"OFF"`, `"COOL"`, `"HEAT"` | 
-| `"UPDATE_POWER"` | `Plug1` | `"command"`, `"value"` (`float`) | Установка нагрузки в Ваттах | 
-| `"UPDATE_HUMIDITY"` | `Hygro1` | `"command"`, `"value"` (`float`) | Установка влажности в `%` | 
+| `command` | Целевые устройства | Обязательные поля | Примечания |
+| :--- | :--- | :--- | :--- |
+| `"ON"` | Управляемые устройства (`Lamp1`, `Plug1`, `Rad1`) | `command` | Включает устройство |
+| `"OFF"` | Управляемые устройства (`Lamp1`, `Plug1`, `Rad1`) | `command` | Выключает устройство |
+| `"SET_BRIGHTNESS"` | `Lamp1` | `command`, `value` | Целые `float` (например, `80.0`) приводятся к `int`; выход за `0..100` ограничивается `std::clamp` в C++ |
+| `"SET_VALVE_LEVEL"` | `Rad1` | `command`, `value` | Целые `float` (например, `60.0`) приводятся к `int`; уровень открытия клапана `0..100` |
+| `"SET_TEMPERATURE"` | `Therm1` | `command`, `value` | Целевая температура в °C (`float`, например `22.5`) |
+| `"SET_MODE"` | `Therm1` | `command`, `mode` | Допустимые значения `mode`: `"OFF"`, `"HEAT"`, `"COOL"` |
+| `"UPDATE_CURRENT_TEMP"` | `Therm1` | `command`, `value` | Служебное обновление текущей температуры (°C) |
+| `"UPDATE_POWER"` | `Plug1` | `command`, `value` | Установка потребляемой мощности в Ваттах (`float`) |
+| `"UPDATE_HUMIDITY"` | `Hygro1` | `command`, `value` | Установка показаний влажности в `%` (`float`) |
 
-* **Примеры валидных тел запроса:**
+- **Успешный ответ (`200 OK`, `CommandResponse`):**
 
-  * Включить лампу: `{"command": "ON"}`
-
-  * Изменить яркость лампы: `{"command": "SET_BRIGHTNESS", "value": 80}`
-
-  * Переключить режим термостата: `{"command": "SET_MODE", "mode": "HEAT"}`
-
-  * Задать целевую температуру термостата: `{"command": "SET_TEMPERATURE", "value": 23.5}`
-
-* **Успешный ответ (`200 OK`, схема `CommandResponse`):**
-
-```
+```json
 {
   "status": "sent",
   "deviceName": "Lamp1",
   "topic": "home/lamp1/set",
   "payload": {
     "command": "SET_BRIGHTNESS",
-    "value": 80
+    "value": 75
   }
 }
-
 ```
 
-* **Коды ошибок:**
+- **Коды ошибок:**
+  - `404 Not Found` — устройство не зарегистрировано.
+  - `422 Unprocessable Entity` — не пройдена валидация `CommandRequest` (неизвестная команда, отсутствует `mode` для `SET_MODE` или `value` для числовых команд).
+  - `503 Service Unavailable` — нет соединения с MQTT-брокером или сбой публикации:
+    ```json
+    {
+      "detail": "MQTT broker is currently unavailable. Command cannot be delivered."
+    }
+    ```
 
-  * `404 Not Found` — устройство не найдено.
-
-  * `422 Unprocessable Entity` — ошибка валидации Pydantic (например, передана команда `"SET_MODE"` без поля `"mode"`, или `"SET_BRIGHTNESS"` без `"value"`, или неизвестная команда).
-
-  * `503 Service Unavailable` — шлюз в данный момент не подключен к MQTT-брокеру Mosquitto (нужно отобразить пользователю уведомление об отсутствии связи с брокером):
-
-```
-{
-  "detail": "MQTT broker is currently unavailable. Command cannot be delivered."
-}
-
-```
+---
 
 ## 5. История телеметрии и графики (`Telemetry History`)
 
-Данные читаются напрямую из SQLite-таблицы `telemetry_history` в неблокирующем режиме `WAL`.
+Данные читаются напрямую из таблицы `telemetry_history` базы SQLite (`WAL`-режим).
 
 ### 5.1. `GET /api/v1/devices/{device_name}/history`
 
-Универсальный эндпоинт для получения истории конкретного прибора. Имеет **два режима работы** в зависимости от переданных query-параметров:
+Поддерживает два режима выборки:
 
-1. **Режим лога / таблицы (без `start_ts` и `end_ts`):** возвращает последние `limit` записей, отсортированные **от новых к старым (`DESC`)**.
+1. **Режим журнала (без `start_ts` и `end_ts`):** последние `limit` записей по убыванию времени (`DESC`).
+2. **Режим графика (переданы оба параметра `start_ts` и `end_ts`):** записи из интервала `[start_ts, end_ts]` по возрастанию времени (`ASC`) для прямой отрисовки временного ряда в `QtCharts`.
 
-2. **Режим графика для QtCharts (переданы оба параметра `start_ts` и `end_ts`):** возвращает записи, попавшие в интервал `[start_ts, end_ts]`, отсортированные **хронологически от старых к новым (`ASC`)**, чтобы точки можно было сразу добавлять на ось времени слева направо (`QLineSeries::append(timestamp, value)`).
-
-* **Path-параметры:**
-
-  * `device_name` (`string`, обязательный) — имя устройства (например, `Therm1`).
-
-* **Query-параметры:**
-
-  * `limit` (`int`, опциональный, по умолчанию `100`, допустимый диапазон `1..5000`) — максимальное количество возвращаемых точек.
-
-  * `start_ts` (`int64`, опциональный, `>= 0`) — начало интервала времени в Unix **миллисекундах**.
-
-  * `end_ts` (`int64`, опциональный, `>= 0`) — конец интервала времени в Unix **миллисекундах**.
-
-* **Примеры запросов:**
-
-  * Последние 50 записей для таблицы: `GET /api/v1/devices/Therm1/history?limit=50`
-
-  * Точки для графика за интервал времени: `GET /api/v1/devices/Therm1/history?start_ts=1762600000000&end_ts=1762605000000&limit=1000`
-
-* **Коды ответа:**
-
-  * `200 OK` — массив объектов `DeviceTelemetrySchema`.
-
-  * `400 Bad Request` — если передан только один из параметров (`start_ts` без `end_ts` или наоборот) либо если `start_ts > end_ts`.
-
-  * `404 Not Found` — устройство неизвестно ни кэшу, ни базе данных.
+- **Path-параметры:** `device_name` (`string`, обязательный).
+- **Query-параметры:**
+  - `limit` (`int`, по умолчанию `100`, диапазон `1..5000`)
+  - `start_ts` (`int64`, опциональный, `>= 0`, Unix ms)
+  - `end_ts` (`int64`, опциональный, `>= 0`, Unix ms)
+- **Примеры запросов:**
+  - `GET /api/v1/devices/Therm1/history?limit=50`
+  - `GET /api/v1/devices/Therm1/history?start_ts=1762600000000&end_ts=1762605000000&limit=1000`
+- **Коды ответа:**
+  - `200 OK` — массив `DeviceTelemetrySchema`.
+  - `400 Bad Request` — передан только один из `start_ts`/`end_ts` либо `start_ts > end_ts`.
+  - `404 Not Found` — устройство неизвестно и кэшу, и базе данных.
 
 ### 5.2. `GET /api/v1/history`
 
-Возвращает общую ленту последних записей телеметрии по всем устройствам дома сразу (отсортированную по убыванию времени `DESC`). Удобно для общей вкладки «Журнал событий».
+Возвращает общую ленту последних записей телеметрии по всем устройствам (`DESC`).
 
-* **Query-параметры:**
+- **Query-параметры:** `limit` (`int`, по умолчанию `100`, диапазон `1..5000`).
+- **Код успеха:** `200 OK` — массив `DeviceTelemetrySchema`.
 
-  * `limit` (`int`, опциональный, по умолчанию `100`, диапазон `1..5000`).
-
-* **Код успеха:** `200 OK` (массив объектов `DeviceTelemetrySchema`).
+---
 
 ## 6. Правила автоматизации и таймеры (`Automation Rules`)
 
-Эндпоинты управляют файлом `data/rules.json`, который используется C++ классом `RuleConfigParser` и движком `RuleEngine`. Все операции записи защищены потоковой блокировкой (`threading.Lock`), выполняются атомарно (через временный файл `.tmp` и `os.replace`) и не сохраняют `null`-поля, оставляя чистый JSON для C++.
+Эндпоинты управляют файлом `data/rules.json`, который читается C++ движком `RuleEngine` (`RuleConfigParser`). Все операции записи синхронизированы через `threading.Lock`, выполняются атомарно (запись в `.tmp` + `os.replace`) и сериализуются с `exclude_none=True`.
 
-### Схема одного правила (`RuleItemSchema`)
+### Схема правила (`RuleItemSchema`)
 
-Поддерживаются 4 типа таймеров (`type`), заложенных в C++ ядре:
+| Тип `type` | Обязательные поля | Опциональные поля |
+| :--- | :--- | :--- |
+| `"point"` / `"time_of_day"` | `id`, `time` (`HH:MM` или `HH:MM:SS`, `00:00:00..23:59:59`), `action` | `enabled` (по умолчанию `true`), `repeatDaily` |
+| `"timestamp"` / `"point_absolute"` | `id`, `timestamp` (`int >= 0`), `action` | `enabled` |
+| `"time_window"` / `"interval_window"` | `id`, `startTime`, `endTime`, `startAction` (или фоллбэк `action`), `endAction` | `enabled`, `repeatDaily`, `maintainState` (`bool`), `maintainIntervalSeconds` (`int > 0`) |
+| `"periodic"` | `id`, `intervalSeconds` (`> 0`) или `intervalMs` (`> 0`), `action` | `enabled`, `maxTicks` (`int >= 0`) |
 
-1. `"point"` — суточный таймер на конкретное время `HH:MM` или `HH:MM:SS` (поля: `time`, `repeatDaily`).
+В каждом `RuleActionSchema` (`action`, `startAction`, `endAction`) обязательно должно быть указано непустое поле `device` (например, `"Lamp1"`) или прямой MQTT-топик `topic` (например, `"home/lamp1/set"`), а также `command` (JSON-объект или строка). Поле `id` не может быть пустым или состоять из пробелов.
 
-2. `"timestamp"` — однократный таймер на конкретную дату/время или Unix timestamp (поле: `timestamp`).
+**Пример `time_window`-правила:**
 
-3. `"time_window"` — интервальное правило с временем начала, окончания и действием при выходе из окна (поля: `startTime`, `endTime`, `startAction` — или фоллбэк `action`, `endAction`, `repeatDaily`).
-
-4. `"periodic"` — периодический запуск каждые N секунд/минут (поля: `intervalMs` или `intervalSeconds`, `maxTicks`).
-
-```
+```json
 {
   "id": "morning_warmup",
-  "name": "Утренний прогрев спальни",
   "type": "time_window",
   "enabled": true,
   "startTime": "07:00:00",
   "endTime": "09:00:00",
   "repeatDaily": true,
+  "maintainState": true,
   "startAction": {
     "device": "Therm1",
     "command": {
@@ -362,20 +296,15 @@
     }
   }
 }
-
 ```
-
-*(Примечание: внутри `action` / `endAction` обязательно должно быть указано либо поле `"device"` — например, `"Lamp1"`, либо прямой MQTT-топик `"topic"` — например, `"home/lamp1/set"`).*
 
 ### 6.1. `GET /api/v1/rules`
 
-Читает и возвращает весь текущий список правил из `data/rules.json`.
+Возвращает текущий список правил (`RulesConfigSchema`).
 
-* **Код успеха:** `200 OK`
+- **Код успеха:** `200 OK`
 
-* **Пример ответа (`RulesConfigSchema`):**
-
-```
+```json
 {
   "rules": [
     {
@@ -393,157 +322,86 @@
     }
   ]
 }
-
 ```
 
 ### 6.2. `PUT /api/v1/rules`
 
-Полностью перезаписывает файл `data/rules.json` новым списком правил.
+Полностью перезаписывает `data/rules.json` переданным объектом `RulesConfigSchema`.
 
-* **Тело запроса (`RulesConfigSchema`):** `{"rules": [ ... ]}`
-
-* **Коды ответа:**
-
-  * `200 OK` — возвращает сохраненный объект `RulesConfigSchema`.
-
-  * `400 Bad Request` — если в массиве `rules` встретились два правила с одинаковым `id`:
-
-```
-{
-  "detail": "Duplicate rule id 'night_lamp_off' in payload."
-}
-
-```
-
-* `422 Unprocessable Entity` — ошибка структуры правила (например, в `action` не указан ни `device`, ни `topic`).
+- **Коды ответа:**
+  - `200 OK` — сохранённый `RulesConfigSchema`.
+  - `400 Bad Request` — обнаружен дубликат `id` внутри массива `rules`.
+  - `422 Unprocessable Entity` — ошибка валидации структуры правил.
 
 ### 6.3. `POST /api/v1/rules/items`
 
-Точечно добавляет одно новое правило в конец списка в `data/rules.json`.
+Добавляет одно правило (`RuleItemSchema`) в `data/rules.json`.
 
-* **Тело запроса:** объект `RuleItemSchema`.
+- **Коды ответа:**
+  - `201 Created` — созданный объект `RuleItemSchema`.
+  - `409 Conflict` — `{"detail": "Rule with id '...' already exists."}`.
+  - `422 Unprocessable Entity` — ошибка валидации полей.
 
-* **Коды ответа:**
+### 6.4. `PATCH /api/v1/rules/items/{rule_id}`
 
-  * `201 Created` — правило успешно добавлено, в ответе возвращается созданный объект `RuleItemSchema`.
+Переключает флаг активности `enabled` конкретного правила без перезаписи остального списка.
 
-  * `409 Conflict` — правило с таким `id` уже существует в файле:
+- **Тело запроса:** `{"enabled": false}`
+- **Коды ответа:**
+  - `200 OK` — обновлённый `RuleItemSchema`.
+  - `404 Not Found` — правило не найдено.
+  - `422 Unprocessable Entity` — ошибка валидации тела запроса.
 
-```
-{
-  "detail": "Rule with id 'night_lamp_off' already exists."
-}
+### 6.5. `DELETE /api/v1/rules/items/{rule_id}`
 
-```
+Удаляет правило по `rule_id`.
 
-* `422 Unprocessable Entity` — ошибка валидации полей.
+- **Коды ответа:**
+  - `200 OK` — обновлённый объект `RulesConfigSchema` (`{"rules": [...]}`).
+  - `404 Not Found` — правило не найдено.
 
-### 6.4. `DELETE /api/v1/rules/items/{rule_id}`
-
-Точечно удаляет правило по его `id` из `data/rules.json`.
-
-* **Path-параметры:**
-
-  * `rule_id` (`string`, обязательный) — идентификатор удаляемого правила.
-
-* **Коды ответа:**
-
-  * `200 OK` — возвращает обновленный объект `RulesConfigSchema` (`{"rules": [...]}`) с оставшимися правилами.
-
-  * `404 Not Found` — правило с указанным `rule_id` не найдено.
-
-### 6.5. `PATCH /api/v1/rules/items/{rule_id}`
-
-Точечно включает или выключает правило автоматизации по его `id`, не перезаписывая весь список правил.
-
-* **Path-параметры:**
-
-  * `rule_id` (`string`, обязательный) — идентификатор правила.
-
-* **Тело запроса (`RuleToggleRequest`):**
-
-```
-{
-  "enabled": false
-}
-
-```
-
-* **Коды ответа:**
-
-  * `200 OK` — возвращает обновленный объект `RuleItemSchema`.
-
-  * `404 Not Found` — правило с указанным `rule_id` не найдено.
-
-  * `422 Unprocessable Entity` — ошибка валидации тела запроса.
+---
 
 ## 7. Потоковая телеметрия в реальном времени (`WebSocket`)
 
 ### `WS /ws/telemetry` (алиас: `WS /api/v1/ws/telemetry`)
 
-Однонаправленный (Read-Only) канал для мгновенного получения обновлений телеметрии в графическом интерфейсе без постоянного HTTP-опроса (polling).
+Канал реального времени для подписки на обновления состояния устройств без периодического HTTP-опроса.
 
-* **Query-параметры:**
+- **Query-параметры:**
+  - `device` (`string`, опциональный) — фильтр потока по одному устройству (например, `ws://127.0.0.1:8001/ws/telemetry?device=Therm1`). Без параметра приходят события всех устройств.
 
-  * `device` (`string`, опциональный) — фильтр по имени устройства.
+### Протокол обмена
 
-  * Если подключиться к `ws://127.0.0.1:8001/ws/telemetry` — клиент будет получать пакеты от **всех** устройств дома.
+1. **Начальный снимок (Initial Snapshot):** сразу после установки соединения сервер отправляет серию отдельных JSON-фреймов для каждого устройства в кэше, у которого есть телеметрия.
+2. **Живые обновления (Live Broadcast):** при каждом новом MQTT-пакете в `home/#` валидированный объект `DeviceTelemetrySchema` рассылается всем подходящим подключённым клиентам.
+3. **Формат сообщения:** плоский JSON-объект `DeviceTelemetrySchema` (без обёрток):
+   ```json
+   {
+     "deviceName": "Lamp1",
+     "deviceType": "Lamp",
+     "serialNumber": "L-01",
+     "timestamp": 1762605099000,
+     "timestampIso": "2025-11-08T12:31:39+00:00",
+     "isOn": true,
+     "currentTemperature": 0.0,
+     "targetTemperature": 0.0,
+     "currentHumidity": 0.0,
+     "currentPower": 0.0,
+     "brightness": 95,
+     "valveLevel": 0,
+     "targetValveLevel": 0,
+     "currentValveLevel": 0,
+     "mode": "OFF"
+   }
+   ```
+4. **Keepalive:** текстовый фрейм `"ping"` от клиента возвращает текстовый фрейм `"pong"`.
 
-  * Если подключиться к `ws://127.0.0.1:8001/ws/telemetry?device=Therm1` — клиент будет получать пакеты **только** от `Therm1`.
+---
 
-### Протокол работы WebSocket-соединения:
+## 8. Типовой сценарий работы клиента (`SmartHomeGui`)
 
-1. **Начальный снимок (Initial Snapshot) сразу после подключения:**
-   Как только соединение установлено (`QWebSocket::connected`), сервер **сразу же** отправляет клиенту серию отдельных JSON-сообщений для каждого известного устройства в кэше (у которого есть данные из БД или MQTT).
-
-2. **Трансляция живых событий (Live Broadcast):**
-   Каждый раз, когда любое C++ микро-приложение публикует состояние в MQTT (`home/#`), шлюз валидирует пакет и мгновенно пересылает его во все открытые WebSocket-сессии.
-
-3. **Формат каждого входящего сообщения от сервера:**
-   Каждое сообщение — это **плоский JSON-объект `DeviceTelemetrySchema`** (без дополнительных конвертов или вложенностей, точно такой же формат, как в `GET /history`):
-
-```
-{
-  "deviceName": "Lamp1",
-  "deviceType": "Lamp",
-  "serialNumber": null,
-  "timestamp": 1762605099000,
-  "timestampIso": "2025-11-08T12:31:39+00:00",
-  "isOn": true,
-  "currentTemperature": 0.0,
-  "targetTemperature": 0.0,
-  "currentHumidity": 0.0,
-  "currentPower": 0.0,
-  "brightness": 95,
-  "valveLevel": 0,
-  "targetValveLevel": 0,
-  "currentValveLevel": 0,
-  "mode": "OFF"
-}
-
-```
-
-4. **Проверка связи (Keepalive Ping/Pong):**
-   Клиент может в любой момент отправить текстовый фрейм `"ping"` — сервер немедленно ответит текстовым фреймом `"pong"`.
-
-## 8. Рекомендуемый алгоритм интеграции для второго разработчика (C++/Qt)
-
-1. **При открытии главного окна Qt-приложения:**
-
-   * Выполнить `GET http://127.0.0.1:8001/api/v1/devices` — создать виджеты карточек всех 5 устройств, выставить им статус `Online/Offline` (`isOnline`) и начальные значения слайдеров/индикаторов из поля `telemetry`.
-
-   * Открыть постоянное соединение `QWebSocket` на `ws://127.0.0.1:8001/ws/telemetry`. При приходе каждого JSON-сообщения читать поле `"deviceName"`, находить соответствующую карточку на экране, переводить её индикатор сети в `Online` и обновлять показания датчиков.
-
-2. **При нажатии кнопки или перемещении слайдера пользователем:**
-
-   * Отправлять `POST http://127.0.0.1:8001/api/v1/devices/{deviceName}/command` с JSON-командой (например, `{"command": "SET_BRIGHTNESS", "value": 60}`).
-
-   * Если вернулся код `503`, показать всплывающее предупреждение «MQTT-брокер недоступен». Если `200 OK` — само C++ устройство выполнит команду и пришлет новое состояние обратно через MQTT -> WebSocket.
-
-3. **При переходе на вкладку «Графики / История»:**
-
-   * Для отрисовки кривой за выбранный период вызывать `GET /api/v1/devices/{deviceName}/history?start_ts=...&end_ts=...&limit=500` (точки придут уже отсортированными по возрастанию времени `ASC`).
-
-4. **При переходе на вкладку «Правила и Таймеры»:**
-
-   * Загружать список через `GET /api/v1/rules`, добавлять новые правила через `POST /api/v1/rules/items`, переключать активность через `PATCH /api/v1/rules/items/{id}` и удалять через `DELETE /api/v1/rules/items/{id}`.
+1. **Инициализация:** клиент запрашивает `GET /api/v1/devices`, `GET /api/v1/health`, `GET /api/v1/rules` и открывает `WS /ws/telemetry` с автоматическим экспоненциальным переподключением.
+2. **Управление с дашборда:** нажатия кнопок и изменения слайдеров/спинбоксов (с антиспам-дебаунсом) отправляются через `POST /api/v1/devices/{deviceName}/command`. При ответе `503` отображается баннер об отсутствии связи с MQTT-брокером; фактическое обновление состояния возвращается через MQTT → WebSocket.
+3. **Аналитика:** графики за выбранный интервал запрашиваются через `GET /api/v1/devices/{deviceName}/history?start_ts=...&end_ts=...&limit=1000`, общая лента событий — через `GET /api/v1/history?limit=100`, а в live-режиме достраиваются по WebSocket.
+4. **Правила и диагностика:** таблица правил синхронизируется через `GET`/`POST`/`PATCH`/`DELETE` эндпоинты `/api/v1/rules`, а периодический опрос `GET /api/v1/health` обновляет индикаторы шлюза, брокера и счётчики БД.
