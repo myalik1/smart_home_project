@@ -301,9 +301,7 @@ void RulesAndSettingsWidget::setAvailableDevices(const QVector<smarthome::net::D
             uniqueDevices.append(dev);
         }
     }
-    if (!uniqueDevices.isEmpty()) {
-        availableDevices_ = uniqueDevices;
-    }
+    availableDevices_ = uniqueDevices;
 }
 
 void RulesAndSettingsWidget::setRules(const QVector<smarthome::net::RuleItem> &rules) {

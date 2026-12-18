@@ -134,11 +134,12 @@ AddRuleDialog::AddRuleDialog(const QVector<smarthome::net::DeviceStatus> &device
     , endTimeEdit_(new QTimeEdit(QTime(9, 0, 0), this))
     , windowRepeatDailyCheck_(new QCheckBox(tr("Повторять ежедневно"), this))
     , maintainStateCheck_(new QCheckBox(tr("Поддерживать состояние внутри окна"), this))
-    , endCommandCombo_(new QComboBox(this))
-    , endValueLabel_(new QLabel(tr("Значение (конец):"), this))
-    , endValueSpin_(new QDoubleSpinBox(this))
-    , endModeLabel_(new QLabel(tr("Режим (конец):"), this))
-    , endModeCombo_(new QComboBox(this))
+    , endActionContainer_(new QWidget(this))
+    , endCommandCombo_(new QComboBox(endActionContainer_))
+    , endValueLabel_(new QLabel(tr("Значение (конец):"), endActionContainer_))
+    , endValueSpin_(new QDoubleSpinBox(endActionContainer_))
+    , endModeLabel_(new QLabel(tr("Режим (конец):"), endActionContainer_))
+    , endModeCombo_(new QComboBox(endActionContainer_))
     , intervalSecondsSpin_(new QSpinBox(this))
     , maxTicksSpin_(new QSpinBox(this))
     , timestampEdit_(new QDateTimeEdit(QDateTime::currentDateTime().addSecs(300), this))
@@ -200,10 +201,15 @@ AddRuleDialog::AddRuleDialog(const QVector<smarthome::net::DeviceStatus> &device
     windowForm->addRow(tr("Конец окна:"), endTimeEdit_);
     windowForm->addRow(QString(), windowRepeatDailyCheck_);
     windowForm->addRow(QString(), maintainStateCheck_);
-    windowForm->addRow(tr("Действие в конце:"), endCommandCombo_);
-    windowForm->addRow(endValueLabel_, endValueSpin_);
-    windowForm->addRow(endModeLabel_, endModeCombo_);
     scheduleStack_->addWidget(windowPage);
+
+    endActionContainer_->setObjectName(QStringLiteral("addRuleEndActionContainer"));
+    auto *endActionForm = new QFormLayout(endActionContainer_);
+    endActionForm->setContentsMargins(0, 0, 0, 0);
+    endActionForm->setSpacing(10);
+    endActionForm->addRow(tr("Действие в конце:"), endCommandCombo_);
+    endActionForm->addRow(endValueLabel_, endValueSpin_);
+    endActionForm->addRow(endModeLabel_, endModeCombo_);
 
     // Page 2: periodic
     auto *periodicPage = new QWidget(this);
@@ -282,6 +288,7 @@ AddRuleDialog::AddRuleDialog(const QVector<smarthome::net::DeviceStatus> &device
     rootLayout->setContentsMargins(20, 20, 20, 20);
     rootLayout->setSpacing(14);
     rootLayout->addLayout(form);
+    rootLayout->addWidget(endActionContainer_);
     rootLayout->addWidget(errorLabel_);
     rootLayout->addLayout(buttonsLayout);
 
@@ -297,15 +304,25 @@ AddRuleDialog::AddRuleDialog(const QVector<smarthome::net::DeviceStatus> &device
 }
 
 void AddRuleDialog::onTypeChanged(const QString &type) {
+    int targetIndex = 3;
     if (type == QStringLiteral("point")) {
-        scheduleStack_->setCurrentIndex(0);
+        targetIndex = 0;
     } else if (type == QStringLiteral("time_window")) {
-        scheduleStack_->setCurrentIndex(1);
+        targetIndex = 1;
     } else if (type == QStringLiteral("periodic")) {
-        scheduleStack_->setCurrentIndex(2);
-    } else {
-        scheduleStack_->setCurrentIndex(3);
+        targetIndex = 2;
     }
+
+    for (int i = 0; i < scheduleStack_->count(); ++i) {
+        if (QWidget *page = scheduleStack_->widget(i)) {
+            page->setSizePolicy(
+                QSizePolicy::Preferred,
+                i == targetIndex ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+        }
+    }
+    scheduleStack_->setCurrentIndex(targetIndex);
+    scheduleStack_->updateGeometry();
+    endActionContainer_->setVisible(type == QStringLiteral("time_window"));
 }
 
 void AddRuleDialog::onDeviceChanged(const QString &deviceName) {
@@ -335,6 +352,10 @@ void AddRuleDialog::onDeviceChanged(const QString &deviceName) {
             const int setModeIdx = endCommandCombo_->findText(QStringLiteral("SET_MODE"));
             if (setModeIdx >= 0) {
                 endCommandCombo_->setCurrentIndex(setModeIdx);
+            }
+            const int offModeIdx = endModeCombo_->findText(QStringLiteral("OFF"));
+            if (offModeIdx >= 0) {
+                endModeCombo_->setCurrentIndex(offModeIdx);
             }
         }
     }
@@ -372,10 +393,12 @@ void AddRuleDialog::updateCommandControls(const QString &command,
     modeCombo->setVisible(needsMode);
 
     if (command == QStringLiteral("SET_TEMPERATURE")) {
+        valueSpin->setDecimals(1);
         valueSpin->setRange(10.0, 35.0);
         valueSpin->setSingleStep(0.5);
         valueSpin->setValue(defaultTempValue);
     } else if (needsValue) {
+        valueSpin->setDecimals(0);
         valueSpin->setRange(0.0, 100.0);
         valueSpin->setSingleStep(5.0);
         valueSpin->setValue(defaultNonTempValue);
@@ -436,7 +459,6 @@ smarthome::net::RuleItem AddRuleDialog::buildRuleItem() const {
         rule.repeatDaily = windowRepeatDailyCheck_->isChecked();
         rule.maintainState = maintainStateCheck_->isChecked();
         rule.startAction = mainAction;
-        rule.action = mainAction;
 
         smarthome::net::RuleAction endAct;
         endAct.device = mainAction.device;

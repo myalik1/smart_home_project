@@ -1052,6 +1052,10 @@ private slots:
         QCOMPARE(comboItems(dialog.commandCombo()),
                  (QStringList{QStringLiteral("ON"), QStringLiteral("OFF"), QStringLiteral("SET_BRIGHTNESS")}));
         QCOMPARE(dialog.endCommandCombo()->currentText(), QStringLiteral("OFF"));
+        QCOMPARE(dialog.endCommandCombo()->isVisibleTo(&dialog), false);
+
+        dialog.commandCombo()->setCurrentText(QStringLiteral("SET_BRIGHTNESS"));
+        QCOMPARE(dialog.valueSpinBox()->decimals(), 0);
 
         dialog.deviceCombo()->setCurrentText(QStringLiteral("Plug1"));
         QCOMPARE(comboItems(dialog.commandCombo()),
@@ -1061,6 +1065,10 @@ private slots:
         dialog.deviceCombo()->setCurrentText(QStringLiteral("Rad1"));
         QCOMPARE(comboItems(dialog.commandCombo()),
                  (QStringList{QStringLiteral("ON"), QStringLiteral("OFF"), QStringLiteral("SET_VALVE_LEVEL")}));
+        dialog.commandCombo()->setCurrentText(QStringLiteral("SET_VALVE_LEVEL"));
+        QCOMPARE(dialog.valueSpinBox()->decimals(), 0);
+        dialog.endCommandCombo()->setCurrentText(QStringLiteral("SET_VALVE_LEVEL"));
+        QCOMPARE(dialog.endValueSpinBox()->decimals(), 0);
 
         dialog.deviceCombo()->setCurrentText(QStringLiteral("Therm1"));
         QCOMPARE(comboItems(dialog.commandCombo()),
@@ -1071,21 +1079,32 @@ private slots:
         QCOMPARE(dialog.endCommandCombo()->currentText(), QStringLiteral("SET_MODE"));
         QCOMPARE(dialog.endModeCombo()->currentText(), QStringLiteral("OFF"));
 
+        // Changing endMode to HEAT, switching away and back to Thermostat resets endMode to OFF
+        dialog.endModeCombo()->setCurrentText(QStringLiteral("HEAT"));
+        dialog.deviceCombo()->setCurrentText(QStringLiteral("Lamp1"));
+        dialog.deviceCombo()->setCurrentText(QStringLiteral("Therm1"));
+        QCOMPARE(dialog.endCommandCombo()->currentText(), QStringLiteral("SET_MODE"));
+        QCOMPARE(dialog.endModeCombo()->currentText(), QStringLiteral("OFF"));
+
         // 2. time_window endAction + maintainState export
         dialog.idEdit()->setText(QStringLiteral("thermostat_evening_window"));
         dialog.typeCombo()->setCurrentText(QStringLiteral("time_window"));
+        QCOMPARE(dialog.endCommandCombo()->isVisibleTo(&dialog), true);
         QCOMPARE(dialog.maintainStateCheckBox()->isChecked(), false);
         dialog.maintainStateCheckBox()->setChecked(true);
 
         dialog.commandCombo()->setCurrentText(QStringLiteral("SET_TEMPERATURE"));
+        QCOMPARE(dialog.valueSpinBox()->decimals(), 1);
         dialog.valueSpinBox()->setValue(23.5);
         dialog.endCommandCombo()->setCurrentText(QStringLiteral("SET_TEMPERATURE"));
+        QCOMPARE(dialog.endValueSpinBox()->decimals(), 1);
         dialog.endValueSpinBox()->setValue(18.0);
 
         const RuleItem rule = dialog.buildRuleItem();
         QCOMPARE(rule.id, QStringLiteral("thermostat_evening_window"));
         QCOMPARE(rule.type, QStringLiteral("time_window"));
         QCOMPARE(rule.maintainState, std::optional<bool>(true));
+        QVERIFY(!rule.action.has_value());
         QVERIFY(rule.startAction.has_value());
         QCOMPARE(rule.startAction->device, std::optional<QString>(QStringLiteral("Therm1")));
         QCOMPARE(rule.startAction->command.toObject().value(QStringLiteral("command")).toString(),
@@ -1098,7 +1117,17 @@ private slots:
                  QStringLiteral("SET_TEMPERATURE"));
         QCOMPARE(rule.endAction->command.toObject().value(QStringLiteral("value")).toDouble(), 18.0);
 
-        // 3. Only passive sensor passed -> empty deviceCombo and disabled createButton
+        // 3. Non-standard names rely on DeviceStatus::deviceType rather than name prefix
+        AddRuleDialog customNamesDialog(QVector<DeviceStatus>{
+            makeDev(QStringLiteral("KitchenLight"), QStringLiteral("Lamp")),
+            makeDev(QStringLiteral("BathSensor"), QStringLiteral("Hygrometer")),
+        });
+        QCOMPARE(comboItems(customNamesDialog.deviceCombo()),
+                 (QStringList{QStringLiteral("KitchenLight")}));
+        QCOMPARE(comboItems(customNamesDialog.commandCombo()),
+                 (QStringList{QStringLiteral("ON"), QStringLiteral("OFF"), QStringLiteral("SET_BRIGHTNESS")}));
+
+        // 4. Only passive sensor passed -> empty deviceCombo and disabled createButton
         AddRuleDialog passiveOnlyDialog(QVector<DeviceStatus>{makeDev(QStringLiteral("Hygro1"), QStringLiteral("Hygrometer"))});
         QCOMPARE(passiveOnlyDialog.deviceCombo()->count(), 0);
         QCOMPARE(passiveOnlyDialog.commandCombo()->count(), 0);

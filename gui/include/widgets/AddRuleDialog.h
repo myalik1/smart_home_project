@@ -98,6 +98,7 @@ private:
     QTimeEdit *endTimeEdit_;
     QCheckBox *windowRepeatDailyCheck_;
     QCheckBox *maintainStateCheck_;
+    QWidget *endActionContainer_;
     QComboBox *endCommandCombo_;
     QLabel *endValueLabel_;
     QDoubleSpinBox *endValueSpin_;
