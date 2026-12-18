@@ -1,0 +1,56 @@
+FROM debian:bookworm-slim AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    ninja-build \
+    pkg-config \
+    libssl-dev \
+    libpaho-mqtt-dev \
+    libpaho-mqttpp-dev \
+    libsqlite3-dev \
+    nlohmann-json3-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+
+COPY CMakeLists.txt main.cpp ./
+COPY include ./include
+COPY src ./src
+COPY apps ./apps
+
+RUN cmake -S . -B build -G Ninja \
+        -DBUILD_BACKEND=ON \
+        -DBUILD_BACKEND_TESTS=OFF \
+        -DENABLE_COVERAGE=OFF \
+        -DBUILD_GUI=OFF \
+        -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build build --parallel
+
+FROM debian:bookworm-slim AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpaho-mqtt1.3 \
+    libpaho-mqttpp3-1 \
+    libsqlite3-0 \
+    ca-certificates \
+    tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+RUN mkdir -p /app/data
+
+COPY --from=builder \
+    /src/build/SmartHomeApp \
+    /src/build/app_lamp \
+    /src/build/app_plug \
+    /src/build/app_radiator \
+    /src/build/app_thermostat \
+    /src/build/app_hygrometer \
+    /usr/local/bin/
+
+CMD ["/usr/local/bin/SmartHomeApp"]
