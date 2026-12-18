@@ -29,6 +29,7 @@ MqttMessageSender::MqttMessageSender(const std::string& serverAddress, const std
     , clientId_(clientId)
     , client_(serverAddress, clientId) {
     client_.set_callback(*this);
+    startDispatcher();
 }
 
 MqttMessageSender::~MqttMessageSender() {
@@ -55,6 +56,7 @@ void MqttMessageSender::cancelConnect() {
 }
 
 void MqttMessageSender::connect() {
+    startDispatcher();
     {
         std::lock_guard<std::mutex> lock(retryMutex_);
         stopRequested_.store(false);
@@ -118,6 +120,7 @@ void MqttMessageSender::disconnect() {
     }
 
     isConnected_.store(false);
+    stopDispatcher();
 }
 
 bool MqttMessageSender::isConnected() const {
@@ -220,33 +223,110 @@ void MqttMessageSender::connection_lost(const std::string& cause) {
               << " — automatic reconnect active" << std::endl;
 }
 
+void MqttMessageSender::startDispatcher() {
+    std::lock_guard<std::mutex> lock(incomingMutex_);
+    if (dispatchThread_.joinable()) {
+        return;
+    }
+    dispatchStop_ = false;
+    dispatchStopToken_ = std::make_shared<std::atomic<bool>>(false);
+    incomingQueue_.clear();
+
+    auto stopToken = dispatchStopToken_;
+    dispatchThread_ = std::thread([this, stopToken = std::move(stopToken)]() {
+        dispatchLoop(std::move(stopToken));
+    });
+}
+
+void MqttMessageSender::stopDispatcher() {
+    std::thread worker;
+    {
+        std::lock_guard<std::mutex> lock(incomingMutex_);
+        dispatchStop_ = true;
+        if (dispatchStopToken_) {
+            dispatchStopToken_->store(true, std::memory_order_release);
+        }
+        incomingQueue_.clear();
+
+        if (dispatchThread_.joinable()) {
+            if (dispatchThread_.get_id() == std::this_thread::get_id()) {
+                dispatchThread_.detach();
+            } else {
+                worker = std::move(dispatchThread_);
+            }
+        }
+    }
+    incomingCv_.notify_all();
+
+    if (worker.joinable()) {
+        worker.join();
+    }
+}
+
 void MqttMessageSender::message_arrived(mqtt::const_message_ptr msg) {
     if (!msg) {
         return;
     }
 
-    const std::string topic = msg->get_topic();
-    const std::string payload = msg->to_string();
-
-    std::vector<MessageCallback> matchedCallbacks;
     {
-        std::lock_guard<std::mutex> lock(subscribersMutex_);
-        for (const auto& [filter, cb] : subscribers_) {
-            if (cb && topicMatchesFilter(filter, topic)) {
-                matchedCallbacks.push_back(cb);
+        std::lock_guard<std::mutex> lock(incomingMutex_);
+        if (dispatchStop_) {
+            return;
+        }
+        if (incomingQueue_.size() >= kMaxIncomingQueueSize) {
+            incomingQueue_.pop_front();
+            std::cerr << "[MQTT WARN] Incoming queue full (" << kMaxIncomingQueueSize
+                      << ") for '" << clientId_ << "'; dropping oldest message" << std::endl;
+        }
+        incomingQueue_.push_back({msg->get_topic(), msg->to_string()});
+    }
+    incomingCv_.notify_one();
+}
+
+void MqttMessageSender::dispatchLoop(std::shared_ptr<std::atomic<bool>> stopToken) {
+    while (true) {
+        if (stopToken->load(std::memory_order_acquire)) {
+            return;
+        }
+
+        IncomingMessage incoming;
+        {
+            std::unique_lock<std::mutex> lock(incomingMutex_);
+            incomingCv_.wait(lock, [this, &stopToken]() {
+                return dispatchStop_
+                    || stopToken->load(std::memory_order_acquire)
+                    || !incomingQueue_.empty();
+            });
+            if (dispatchStop_ || stopToken->load(std::memory_order_acquire)) {
+                return;
+            }
+            incoming = std::move(incomingQueue_.front());
+            incomingQueue_.pop_front();
+        }
+
+        std::vector<MessageCallback> matchedCallbacks;
+        {
+            std::lock_guard<std::mutex> lock(subscribersMutex_);
+            for (const auto& [filter, cb] : subscribers_) {
+                if (cb && topicMatchesFilter(filter, incoming.topic)) {
+                    matchedCallbacks.push_back(cb);
+                }
             }
         }
-    }
 
-    for (const auto& cb : matchedCallbacks) {
-        try {
-            cb(topic, payload);
-        } catch (const std::exception& e) {
-            std::cerr << "[MQTT ERROR] Exception in callback for topic '" << topic
-                      << "': " << e.what() << std::endl;
-        } catch (...) {
-            std::cerr << "[MQTT ERROR] Unknown exception in callback for topic '"
-                      << topic << "'" << std::endl;
+        for (const auto& cb : matchedCallbacks) {
+            if (stopToken->load(std::memory_order_acquire)) {
+                return;
+            }
+            try {
+                cb(incoming.topic, incoming.payload);
+            } catch (const std::exception& e) {
+                std::cerr << "[MQTT ERROR] Exception in callback for topic '" << incoming.topic
+                          << "': " << e.what() << std::endl;
+            } catch (...) {
+                std::cerr << "[MQTT ERROR] Unknown exception in callback for topic '"
+                          << incoming.topic << "'" << std::endl;
+            }
         }
     }
 }
