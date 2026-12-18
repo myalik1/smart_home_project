@@ -7,6 +7,7 @@
 #include <thread>
 #include <vector>
 #include <future>
+#include <atomic>
 
 TEST(MqttMessageSenderTest, TopicMatchesFilterHandlesExactAndWildcards) {
     EXPECT_TRUE(MqttMessageSender::topicMatchesFilter("home/lamp1/set", "home/lamp1/set"));
@@ -121,6 +122,82 @@ TEST(MqttMessageSenderTest, DispatchesCallbacksAsynchronouslyOffCallbackThread) 
     ASSERT_EQ(callbackThreadFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
     EXPECT_NE(callbackThreadFuture.get(), callerThreadId);
     EXPECT_EQ(receivedPayload, R"({"command":"ON"})");
+
+    sender.disconnect();
+}
+
+TEST(MqttMessageSenderTest, IgnoresMessagesAfterDisconnectAndResumesAfterReconnect) {
+    TestableMqttMessageSender sender("tcp://127.0.0.1:19999", "test_reconnect_dispatch");
+    sender.setRetryPolicy(1, std::chrono::milliseconds(10), std::chrono::milliseconds(10));
+
+    std::atomic<int> callCount{0};
+    std::promise<std::string> resumedPromise;
+    auto resumedFuture = resumedPromise.get_future();
+
+    sender.subscribe("home/lamp1/set", [&](const std::string&, const std::string& payload) {
+        if (callCount.fetch_add(1) == 0) {
+            resumedPromise.set_value(payload);
+        }
+    });
+
+    sender.disconnect();
+    sender.injectIncomingMessage("home/lamp1/set", R"({"command":"OFF"})");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_EQ(callCount.load(), 0);
+
+    try {
+        sender.connect();
+    } catch (const std::exception&) {
+        // Broker is intentionally unreachable; connect() still restarts the dispatcher
+    }
+
+    sender.injectIncomingMessage("home/lamp1/set", R"({"command":"ON"})");
+    ASSERT_EQ(resumedFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_EQ(resumedFuture.get(), R"({"command":"ON"})");
+    EXPECT_EQ(callCount.load(), 1);
+
+    sender.disconnect();
+}
+
+TEST(MqttMessageSenderTest, RestartsDispatcherAfterDisconnectCalledFromCallback) {
+    TestableMqttMessageSender sender("tcp://127.0.0.1:19999", "test_self_disconnect_restart");
+    sender.setRetryPolicy(1, std::chrono::milliseconds(10), std::chrono::milliseconds(10));
+
+    std::atomic<int> callCount{0};
+    std::promise<void> firstDonePromise;
+    auto firstDoneFuture = firstDonePromise.get_future();
+    std::promise<std::thread::id> secondThreadPromise;
+    auto secondThreadFuture = secondThreadPromise.get_future();
+
+    sender.subscribe("home/lamp1/set", [&](const std::string&, const std::string&) {
+        const int idx = callCount.fetch_add(1);
+        if (idx == 0) {
+            sender.disconnect();
+            firstDonePromise.set_value();
+        } else if (idx == 1) {
+            secondThreadPromise.set_value(std::this_thread::get_id());
+        }
+    });
+
+    const auto callerThreadId = std::this_thread::get_id();
+    sender.injectIncomingMessage("home/lamp1/set", R"({"command":"OFF"})");
+    ASSERT_EQ(firstDoneFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+    // Messages arriving while stopped after self-disconnect must be dropped
+    sender.injectIncomingMessage("home/lamp1/set", R"({"command":"IGNORED"})");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_EQ(callCount.load(), 1);
+
+    try {
+        sender.connect();
+    } catch (const std::exception&) {
+        // Broker is intentionally unreachable; connect() still restarts the dispatcher
+    }
+
+    sender.injectIncomingMessage("home/lamp1/set", R"({"command":"ON"})");
+    ASSERT_EQ(secondThreadFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_NE(secondThreadFuture.get(), callerThreadId);
+    EXPECT_EQ(callCount.load(), 2);
 
     sender.disconnect();
 }

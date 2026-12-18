@@ -14,6 +14,8 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include <cstddef>
+#include <memory>
 
 class MqttMessageSender : public IMqttClient, public virtual mqtt::callback {
 public:
@@ -55,9 +57,11 @@ private:
         std::string payload;
     };
 
+    static constexpr std::size_t kMaxIncomingQueueSize = 1024;
+
     void startDispatcher();
     void stopDispatcher();
-    void dispatchLoop();
+    void dispatchLoop(std::shared_ptr<std::atomic<bool>> stopToken);
     void resubscribeAllAsync();
 
     std::string serverAddress_;
@@ -79,6 +83,7 @@ private:
     std::condition_variable incomingCv_;
     std::deque<IncomingMessage> incomingQueue_;
     bool dispatchStop_{false};
+    std::shared_ptr<std::atomic<bool>> dispatchStopToken_;
     std::thread dispatchThread_;
 
     // Declared last so Paho client tears down before mutexes and subscriber map
