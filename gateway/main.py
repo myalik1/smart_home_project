@@ -15,6 +15,7 @@ from gateway.ws_manager import ws_manager
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    settings.rules_full_path.parent.mkdir(parents=True, exist_ok=True)
 
     if not settings.rules_full_path.exists():
         settings.rules_full_path.write_text(

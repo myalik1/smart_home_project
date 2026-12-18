@@ -1,15 +1,20 @@
 #include "../include/SmartThermostat.h"
 #include "../include/ThermostatEmulator.h"
 #include "../include/DeviceHeartbeat.h"
+#include "../include/EnvConfig.h"
 #include "../include/GracefulShutdown.h"
 #include "../include/MqttMessageSender.h"
 #include <chrono>
 #include <iostream>
+#include <string>
 
 int main() {
     GracefulShutdown::installSignalHandlers();
 
-    MqttMessageSender sender("tcp://localhost:1883", "app_thermostat_client");
+    const std::string brokerUrl = EnvConfig::getMqttBrokerUrl();
+    const std::string clientId = EnvConfig::getMqttClientId("app_thermostat_client");
+
+    MqttMessageSender sender(brokerUrl, clientId);
 
     SmartThermostat thermostat("Therm1", "T-01", "Thermostat", "home/therm1", "home/radiator1/set");
     thermostat.setSender(&sender);
@@ -39,7 +44,8 @@ int main() {
     DeviceHeartbeat heartbeat(&thermostat, std::chrono::seconds(5));
     heartbeat.start();
 
-    std::cout << "[Thermostat Micro-app] is running. Send SIGINT/SIGTERM to stop...\n";
+    std::cout << "[Thermostat Micro-app] is running (MQTT=" << brokerUrl
+              << "). Send SIGINT/SIGTERM to stop..." << std::endl;
     GracefulShutdown::waitForShutdown();
 
     heartbeat.stop();

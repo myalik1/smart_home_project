@@ -1,5 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 import inspect
+from pathlib import Path
+import pytest
+from gateway.config import settings
 
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -221,3 +224,17 @@ def test_rules_concurrent_writes_are_thread_safe(client: TestClient) -> None:
     assert resp.status_code == 200
     saved_ids = {item["id"] for item in resp.json()["rules"]}
     assert saved_ids == {f"concurrent_rule_{idx}" for idx in range(total_rules)}
+
+def test_lifespan_creates_separate_rules_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    custom_rules = tmp_path / "nested_rules" / "rules.json"
+    monkeypatch.setattr(settings, "rules_config_path", str(custom_rules))
+    assert not custom_rules.parent.exists()
+
+    with TestClient(app) as test_client:
+        resp = test_client.get("/api/v1/rules")
+        assert resp.status_code == 200
+        assert resp.json()["rules"] == []
+
+    assert custom_rules.exists()
