@@ -11,15 +11,118 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTime>
 #include <QTimeEdit>
 #include <QVBoxLayout>
 
+#include <cmath>
+
 namespace smarthome::ui {
+namespace {
+
+QVector<smarthome::net::DeviceStatus> buildDevicesFromNames(const QStringList &deviceNames) {
+    QVector<smarthome::net::DeviceStatus> devices;
+    devices.reserve(deviceNames.size());
+    for (const QString &name : deviceNames) {
+        const QString trimmed = name.trimmed();
+        if (trimmed.isEmpty()) {
+            continue;
+        }
+        smarthome::net::DeviceStatus status;
+        status.deviceName = trimmed;
+        status.deviceType = AddRuleDialog::inferDeviceType(trimmed);
+        devices.append(status);
+    }
+    return devices;
+}
+
+QVector<smarthome::net::DeviceStatus> defaultControllableDevices() {
+    return buildDevicesFromNames({
+        QStringLiteral("Lamp1"),
+        QStringLiteral("Plug1"),
+        QStringLiteral("Rad1"),
+        QStringLiteral("Therm1"),
+    });
+}
+
+QString normalizeDeviceType(const QString &rawType, const QString &deviceName) {
+    const QString cleaned = rawType.trimmed();
+    if (cleaned.isEmpty() || cleaned.compare(QStringLiteral("Unknown"), Qt::CaseInsensitive) == 0) {
+        return AddRuleDialog::inferDeviceType(deviceName);
+    }
+    return cleaned;
+}
+
+} // namespace
+
+QString AddRuleDialog::inferDeviceType(const QString &deviceName) {
+    const QString lower = deviceName.trimmed().toLower();
+    if (lower.startsWith(QStringLiteral("lamp"))) {
+        return QStringLiteral("Lamp");
+    }
+    if (lower.startsWith(QStringLiteral("plug"))) {
+        return QStringLiteral("Plug");
+    }
+    if (lower.startsWith(QStringLiteral("rad"))) {
+        return QStringLiteral("Radiator");
+    }
+    if (lower.startsWith(QStringLiteral("therm"))) {
+        return QStringLiteral("Thermostat");
+    }
+    if (lower.startsWith(QStringLiteral("hygro"))) {
+        return QStringLiteral("Hygrometer");
+    }
+    return QStringLiteral("Unknown");
+}
+
+bool AddRuleDialog::isControllableDeviceType(const QString &deviceType) {
+    return deviceType.trimmed().compare(QStringLiteral("Hygrometer"), Qt::CaseInsensitive) != 0;
+}
+
+QStringList AddRuleDialog::allowedCommandsForDeviceType(const QString &deviceType) {
+    const QString normalized = deviceType.trimmed().toLower();
+    if (normalized == QStringLiteral("lamp")) {
+        return {
+            QStringLiteral("ON"),
+            QStringLiteral("OFF"),
+            QStringLiteral("SET_BRIGHTNESS"),
+        };
+    }
+    if (normalized == QStringLiteral("plug")) {
+        return {
+            QStringLiteral("ON"),
+            QStringLiteral("OFF"),
+        };
+    }
+    if (normalized == QStringLiteral("radiator")) {
+        return {
+            QStringLiteral("ON"),
+            QStringLiteral("OFF"),
+            QStringLiteral("SET_VALVE_LEVEL"),
+        };
+    }
+    if (normalized == QStringLiteral("thermostat")) {
+        return {
+            QStringLiteral("SET_MODE"),
+            QStringLiteral("SET_TEMPERATURE"),
+        };
+    }
+    if (normalized == QStringLiteral("hygrometer")) {
+        return {};
+    }
+    return {
+        QStringLiteral("ON"),
+        QStringLiteral("OFF"),
+    };
+}
 
 AddRuleDialog::AddRuleDialog(const QStringList &deviceNames, QWidget *parent)
+    : AddRuleDialog(buildDevicesFromNames(deviceNames), parent) {}
+
+AddRuleDialog::AddRuleDialog(const QVector<smarthome::net::DeviceStatus> &devices, QWidget *parent)
     : QDialog(parent)
     , idEdit_(new QLineEdit(this))
     , typeCombo_(new QComboBox(this))
@@ -30,6 +133,13 @@ AddRuleDialog::AddRuleDialog(const QStringList &deviceNames, QWidget *parent)
     , startTimeEdit_(new QTimeEdit(QTime(7, 0, 0), this))
     , endTimeEdit_(new QTimeEdit(QTime(9, 0, 0), this))
     , windowRepeatDailyCheck_(new QCheckBox(tr("Повторять ежедневно"), this))
+    , maintainStateCheck_(new QCheckBox(tr("Поддерживать состояние внутри окна"), this))
+    , endActionContainer_(new QWidget(this))
+    , endCommandCombo_(new QComboBox(endActionContainer_))
+    , endValueLabel_(new QLabel(tr("Значение (конец):"), endActionContainer_))
+    , endValueSpin_(new QDoubleSpinBox(endActionContainer_))
+    , endModeLabel_(new QLabel(tr("Режим (конец):"), endActionContainer_))
+    , endModeCombo_(new QComboBox(endActionContainer_))
     , intervalSecondsSpin_(new QSpinBox(this))
     , maxTicksSpin_(new QSpinBox(this))
     , timestampEdit_(new QDateTimeEdit(QDateTime::currentDateTime().addSecs(300), this))
@@ -45,7 +155,7 @@ AddRuleDialog::AddRuleDialog(const QStringList &deviceNames, QWidget *parent)
     setObjectName(QStringLiteral("addRuleDialog"));
     setWindowTitle(tr("Добавить правило автоматизации"));
     setModal(true);
-    setMinimumWidth(460);
+    setMinimumWidth(480);
 
     idEdit_->setObjectName(QStringLiteral("addRuleIdEdit"));
     idEdit_->setPlaceholderText(tr("Например: evening_lamp_on"));
@@ -77,10 +187,29 @@ AddRuleDialog::AddRuleDialog(const QStringList &deviceNames, QWidget *parent)
     startTimeEdit_->setDisplayFormat(QStringLiteral("HH:mm:ss"));
     endTimeEdit_->setDisplayFormat(QStringLiteral("HH:mm:ss"));
     windowRepeatDailyCheck_->setChecked(true);
+    maintainStateCheck_->setObjectName(QStringLiteral("addRuleMaintainStateCheck"));
+    maintainStateCheck_->setChecked(false);
+    endCommandCombo_->setObjectName(QStringLiteral("addRuleEndCommandCombo"));
+    endValueSpin_->setObjectName(QStringLiteral("addRuleEndValueSpin"));
+    endValueSpin_->setRange(0.0, 100.0);
+    endValueSpin_->setDecimals(1);
+    endValueSpin_->setValue(0.0);
+    endModeCombo_->setObjectName(QStringLiteral("addRuleEndModeCombo"));
+    endModeCombo_->addItems({QStringLiteral("OFF"), QStringLiteral("HEAT"), QStringLiteral("COOL")});
+
     windowForm->addRow(tr("Начало окна:"), startTimeEdit_);
     windowForm->addRow(tr("Конец окна:"), endTimeEdit_);
     windowForm->addRow(QString(), windowRepeatDailyCheck_);
+    windowForm->addRow(QString(), maintainStateCheck_);
     scheduleStack_->addWidget(windowPage);
+
+    endActionContainer_->setObjectName(QStringLiteral("addRuleEndActionContainer"));
+    auto *endActionForm = new QFormLayout(endActionContainer_);
+    endActionForm->setContentsMargins(0, 0, 0, 0);
+    endActionForm->setSpacing(10);
+    endActionForm->addRow(tr("Действие в конце:"), endCommandCombo_);
+    endActionForm->addRow(endValueLabel_, endValueSpin_);
+    endActionForm->addRow(endModeLabel_, endModeCombo_);
 
     // Page 2: periodic
     auto *periodicPage = new QWidget(this);
@@ -106,27 +235,22 @@ AddRuleDialog::AddRuleDialog(const QStringList &deviceNames, QWidget *parent)
     scheduleStack_->addWidget(tsPage);
 
     deviceCombo_->setObjectName(QStringLiteral("addRuleDeviceCombo"));
-    if (deviceNames.isEmpty()) {
-        deviceCombo_->addItems({
-            QStringLiteral("Lamp1"),
-            QStringLiteral("Plug1"),
-            QStringLiteral("Rad1"),
-            QStringLiteral("Therm1"),
-            QStringLiteral("Hygro1"),
-        });
-    } else {
-        deviceCombo_->addItems(deviceNames);
+    const QVector<smarthome::net::DeviceStatus> sourceDevices =
+        devices.isEmpty() ? defaultControllableDevices() : devices;
+    for (const auto &dev : sourceDevices) {
+        const QString name = dev.deviceName.trimmed();
+        if (name.isEmpty() || deviceTypes_.contains(name)) {
+            continue;
+        }
+        const QString resolvedType = normalizeDeviceType(dev.deviceType, name);
+        if (!isControllableDeviceType(resolvedType)) {
+            continue;
+        }
+        deviceTypes_.insert(name, resolvedType);
+        deviceCombo_->addItem(name, resolvedType);
     }
 
     commandCombo_->setObjectName(QStringLiteral("addRuleCommandCombo"));
-    commandCombo_->addItems({
-        QStringLiteral("ON"),
-        QStringLiteral("OFF"),
-        QStringLiteral("SET_BRIGHTNESS"),
-        QStringLiteral("SET_VALVE_LEVEL"),
-        QStringLiteral("SET_TEMPERATURE"),
-        QStringLiteral("SET_MODE"),
-    });
 
     valueSpin_->setRange(0.0, 100.0);
     valueSpin_->setDecimals(1);
@@ -164,76 +288,155 @@ AddRuleDialog::AddRuleDialog(const QStringList &deviceNames, QWidget *parent)
     rootLayout->setContentsMargins(20, 20, 20, 20);
     rootLayout->setSpacing(14);
     rootLayout->addLayout(form);
+    rootLayout->addWidget(endActionContainer_);
     rootLayout->addWidget(errorLabel_);
     rootLayout->addLayout(buttonsLayout);
 
     connect(typeCombo_, &QComboBox::currentTextChanged, this, &AddRuleDialog::onTypeChanged);
+    connect(deviceCombo_, &QComboBox::currentTextChanged, this, &AddRuleDialog::onDeviceChanged);
     connect(commandCombo_, &QComboBox::currentTextChanged, this, &AddRuleDialog::onCommandChanged);
+    connect(endCommandCombo_, &QComboBox::currentTextChanged, this, &AddRuleDialog::onEndCommandChanged);
     connect(createButton_, &QPushButton::clicked, this, &AddRuleDialog::onSubmitClicked);
     connect(cancelButton_, &QPushButton::clicked, this, &QDialog::reject);
 
     onTypeChanged(typeCombo_->currentText());
-    onCommandChanged(commandCombo_->currentText());
+    onDeviceChanged(deviceCombo_->currentText());
 }
 
 void AddRuleDialog::onTypeChanged(const QString &type) {
+    int targetIndex = 3;
     if (type == QStringLiteral("point")) {
-        scheduleStack_->setCurrentIndex(0);
+        targetIndex = 0;
     } else if (type == QStringLiteral("time_window")) {
-        scheduleStack_->setCurrentIndex(1);
+        targetIndex = 1;
     } else if (type == QStringLiteral("periodic")) {
-        scheduleStack_->setCurrentIndex(2);
+        targetIndex = 2;
+    }
+
+    for (int i = 0; i < scheduleStack_->count(); ++i) {
+        if (QWidget *page = scheduleStack_->widget(i)) {
+            page->setSizePolicy(
+                QSizePolicy::Preferred,
+                i == targetIndex ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+        }
+    }
+    scheduleStack_->setCurrentIndex(targetIndex);
+    scheduleStack_->updateGeometry();
+    endActionContainer_->setVisible(type == QStringLiteral("time_window"));
+}
+
+void AddRuleDialog::onDeviceChanged(const QString &deviceName) {
+    const QString trimmedName = deviceName.trimmed();
+    QString resolvedType;
+    QStringList allowed;
+    if (deviceCombo_->count() > 0 && !trimmedName.isEmpty()) {
+        resolvedType = deviceTypes_.value(trimmedName, inferDeviceType(trimmedName));
+        allowed = allowedCommandsForDeviceType(resolvedType);
+    }
+    const bool hasControllable = (deviceCombo_->count() > 0 && !allowed.isEmpty());
+
+    {
+        const QSignalBlocker cmdBlocker(commandCombo_);
+        commandCombo_->clear();
+        commandCombo_->addItems(allowed);
+    }
+
+    {
+        const QSignalBlocker endCmdBlocker(endCommandCombo_);
+        endCommandCombo_->clear();
+        endCommandCombo_->addItems(allowed);
+        const int offIdx = endCommandCombo_->findText(QStringLiteral("OFF"));
+        if (offIdx >= 0) {
+            endCommandCombo_->setCurrentIndex(offIdx);
+        } else if (resolvedType.compare(QStringLiteral("Thermostat"), Qt::CaseInsensitive) == 0) {
+            const int setModeIdx = endCommandCombo_->findText(QStringLiteral("SET_MODE"));
+            if (setModeIdx >= 0) {
+                endCommandCombo_->setCurrentIndex(setModeIdx);
+            }
+            const int offModeIdx = endModeCombo_->findText(QStringLiteral("OFF"));
+            if (offModeIdx >= 0) {
+                endModeCombo_->setCurrentIndex(offModeIdx);
+            }
+        }
+    }
+
+    deviceCombo_->setEnabled(deviceCombo_->count() > 0);
+    commandCombo_->setEnabled(hasControllable);
+    endCommandCombo_->setEnabled(hasControllable);
+    createButton_->setEnabled(hasControllable);
+
+    onCommandChanged(commandCombo_->currentText());
+    onEndCommandChanged(endCommandCombo_->currentText());
+
+    if (!hasControllable) {
+        showInlineError(tr("Нет доступных управляемых устройств для создания правила."));
     } else {
-        scheduleStack_->setCurrentIndex(3);
+        errorLabel_->hide();
     }
 }
 
-void AddRuleDialog::onCommandChanged(const QString &command) {
+void AddRuleDialog::updateCommandControls(const QString &command,
+                                          QLabel *valueLabel,
+                                          QDoubleSpinBox *valueSpin,
+                                          QLabel *modeLabel,
+                                          QComboBox *modeCombo,
+                                          double defaultNonTempValue,
+                                          double defaultTempValue) const {
     const bool needsValue = (command == QStringLiteral("SET_BRIGHTNESS")
                              || command == QStringLiteral("SET_VALVE_LEVEL")
                              || command == QStringLiteral("SET_TEMPERATURE"));
     const bool needsMode = (command == QStringLiteral("SET_MODE"));
 
-    valueLabel_->setVisible(needsValue);
-    valueSpin_->setVisible(needsValue);
-    modeLabel_->setVisible(needsMode);
-    modeCombo_->setVisible(needsMode);
+    valueLabel->setVisible(needsValue);
+    valueSpin->setVisible(needsValue);
+    modeLabel->setVisible(needsMode);
+    modeCombo->setVisible(needsMode);
 
     if (command == QStringLiteral("SET_TEMPERATURE")) {
-        valueSpin_->setRange(10.0, 35.0);
-        valueSpin_->setSingleStep(0.5);
-        valueSpin_->setValue(22.0);
+        valueSpin->setDecimals(1);
+        valueSpin->setRange(10.0, 35.0);
+        valueSpin->setSingleStep(0.5);
+        valueSpin->setValue(defaultTempValue);
     } else if (needsValue) {
-        valueSpin_->setRange(0.0, 100.0);
-        valueSpin_->setSingleStep(5.0);
-        valueSpin_->setValue(50.0);
+        valueSpin->setDecimals(0);
+        valueSpin->setRange(0.0, 100.0);
+        valueSpin->setSingleStep(5.0);
+        valueSpin->setValue(defaultNonTempValue);
     }
 }
 
-QJsonObject AddRuleDialog::buildActionCommandJson() const {
-    const QString cmd = commandCombo_->currentText();
+void AddRuleDialog::onCommandChanged(const QString &command) {
+    updateCommandControls(command, valueLabel_, valueSpin_, modeLabel_, modeCombo_, 50.0, 22.0);
+}
+
+void AddRuleDialog::onEndCommandChanged(const QString &command) {
+    updateCommandControls(
+        command, endValueLabel_, endValueSpin_, endModeLabel_, endModeCombo_, 0.0, 20.0);
+}
+
+QJsonObject AddRuleDialog::buildCommandJson(const QComboBox *cmdCombo,
+                                            const QDoubleSpinBox *valSpin,
+                                            const QComboBox *modeCombo) const {
+    const QString cmd = cmdCombo->currentText();
     QJsonObject obj;
     obj.insert(QStringLiteral("command"), cmd);
     if (cmd == QStringLiteral("SET_MODE")) {
-        obj.insert(QStringLiteral("mode"), modeCombo_->currentText());
+        obj.insert(QStringLiteral("mode"), modeCombo->currentText());
     } else if (cmd == QStringLiteral("SET_BRIGHTNESS")
                || cmd == QStringLiteral("SET_VALVE_LEVEL")) {
-        obj.insert(QStringLiteral("value"), static_cast<int>(valueSpin_->value()));
+        obj.insert(QStringLiteral("value"), static_cast<int>(std::lround(valSpin->value())));
     } else if (cmd == QStringLiteral("SET_TEMPERATURE")) {
-        obj.insert(QStringLiteral("value"), valueSpin_->value());
+        obj.insert(QStringLiteral("value"), valSpin->value());
     }
     return obj;
 }
 
+QJsonObject AddRuleDialog::buildActionCommandJson() const {
+    return buildCommandJson(commandCombo_, valueSpin_, modeCombo_);
+}
+
 QJsonObject AddRuleDialog::buildEndActionCommandJson() const {
-    QJsonObject obj;
-    if (deviceCombo_->currentText().startsWith(QStringLiteral("Therm"))) {
-        obj.insert(QStringLiteral("command"), QStringLiteral("SET_MODE"));
-        obj.insert(QStringLiteral("mode"), QStringLiteral("OFF"));
-    } else {
-        obj.insert(QStringLiteral("command"), QStringLiteral("OFF"));
-    }
-    return obj;
+    return buildCommandJson(endCommandCombo_, endValueSpin_, endModeCombo_);
 }
 
 smarthome::net::RuleItem AddRuleDialog::buildRuleItem() const {
@@ -254,8 +457,8 @@ smarthome::net::RuleItem AddRuleDialog::buildRuleItem() const {
         rule.startTime = startTimeEdit_->time().toString(QStringLiteral("HH:mm:ss"));
         rule.endTime = endTimeEdit_->time().toString(QStringLiteral("HH:mm:ss"));
         rule.repeatDaily = windowRepeatDailyCheck_->isChecked();
+        rule.maintainState = maintainStateCheck_->isChecked();
         rule.startAction = mainAction;
-        rule.action = mainAction;
 
         smarthome::net::RuleAction endAct;
         endAct.device = mainAction.device;
@@ -274,6 +477,11 @@ smarthome::net::RuleItem AddRuleDialog::buildRuleItem() const {
 }
 
 void AddRuleDialog::onSubmitClicked() {
+    if (deviceCombo_->count() == 0 || commandCombo_->count() == 0) {
+        showInlineError(tr("Нет доступных управляемых устройств для создания правила."));
+        return;
+    }
+
     const QString id = idEdit_->text().trimmed();
     if (id.isEmpty()) {
         showInlineError(tr("Введите уникальный идентификатор правила (ID)."));
@@ -292,7 +500,7 @@ void AddRuleDialog::handleSubmitSuccess() {
 }
 
 void AddRuleDialog::handleSubmitError(int httpStatus, const QString &message) {
-    createButton_->setEnabled(true);
+    createButton_->setEnabled(deviceCombo_->count() > 0 && commandCombo_->count() > 0);
     if (httpStatus == 409) {
         showInlineError(tr("Конфликт (409): правило с ID '%1' уже существует. Укажите другой ID.")
                             .arg(idEdit_->text().trimmed()));

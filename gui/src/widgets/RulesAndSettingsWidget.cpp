@@ -291,16 +291,17 @@ QString RulesAndSettingsWidget::diagRecordsCountText() const {
 }
 
 void RulesAndSettingsWidget::setAvailableDevices(const QVector<smarthome::net::DeviceStatus> &devices) {
-    QStringList names;
-    names.reserve(devices.size());
+    QVector<smarthome::net::DeviceStatus> uniqueDevices;
+    QStringList seenNames;
+    uniqueDevices.reserve(devices.size());
     for (const auto &dev : devices) {
-        if (!dev.deviceName.isEmpty() && !names.contains(dev.deviceName)) {
-            names.append(dev.deviceName);
+        const QString name = dev.deviceName.trimmed();
+        if (!name.isEmpty() && !seenNames.contains(name)) {
+            seenNames.append(name);
+            uniqueDevices.append(dev);
         }
     }
-    if (!names.isEmpty()) {
-        deviceNames_ = names;
-    }
+    availableDevices_ = uniqueDevices;
 }
 
 void RulesAndSettingsWidget::setRules(const QVector<smarthome::net::RuleItem> &rules) {
@@ -395,7 +396,7 @@ void RulesAndSettingsWidget::setGatewayUrl(const QUrl &url) {
 }
 
 void RulesAndSettingsWidget::onAddRuleClicked() {
-    auto *dialog = new AddRuleDialog(deviceNames_, this);
+    auto *dialog = new AddRuleDialog(availableDevices_, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     activeDialog_ = dialog;
 
