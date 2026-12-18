@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Smart Home Monitor
+GenericName=Smart Home Desktop Client
+Comment=Desktop client for monitoring and controlling Smart Home devices via FastAPI Gateway
+Exec=SmartHomeGui
+Icon=smarthome-gui
+Terminal=false
+Categories=Utility;Network;Qt;
+StartupWMClass=SmartHomeGui
