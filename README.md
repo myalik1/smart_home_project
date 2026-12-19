@@ -1,6 +1,6 @@
 # Smart Home Project
 
-Распределённая система «умного дома», разработанная в рамках учебных дисциплины **ППОИС**. Проект объединяет C++ серверное ядро с движком автоматизации, набор независимых C++ эмуляторов устройств, MQTT-брокер Mosquitto, REST/WebSocket-шлюз на FastAPI и десктопный клиент на Qt 6 Widgets.
+Распределённая система «умного дома», разработанная в рамках учебной дисциплины **ППОИС**. Проект объединяет C++ серверное ядро с движком автоматизации, набор независимых C++ эмуляторов устройств, MQTT-брокер Mosquitto, REST/WebSocket-шлюз на FastAPI и десктопный клиент на Qt 6 Widgets.
 
 - **Трекер задач (Jira):** [Smart Home Project — PPT Board](https://ppois.atlassian.net/jira/software/projects/PPT/summary)
 - **Документация подсистем:**
@@ -98,7 +98,7 @@
 1. Клонируйте репозиторий и при желании настройте часовой пояс и порты в `.env`:
 
    ```bash
-   git clone [https://github.com/myalik1/smart_home_project.git](https://github.com/myalik1/smart_home_project.git)
+   git clone https://github.com/myalik1/smart_home_project.git
    cd smart_home_project
    cp .env.example .env
    ```
@@ -115,7 +115,7 @@
 3. Проверьте готовность шлюза, подключение к брокеру и все 5 устройств:
 
    ```bash
-   curl -s [http://127.0.0.1:8001/api/v1/health](http://127.0.0.1:8001/api/v1/health) | python3 -m json.tool
+   curl -s http://127.0.0.1:8001/api/v1/health | python3 -m json.tool
    ```
 
    Ожидаемый результат: `"mqtt_connected": true`, `"sqlite_db_exists": true`, в `"online_devices"` перечислены `Lamp1`, `Plug1`, `Rad1`, `Therm1`, `Hygro1`. Swagger UI доступен по адресу `http://127.0.0.1:8001/docs`.
@@ -280,11 +280,11 @@ smart_home_project/
 - **Архитектура и реализация устройств (`SmartDevice`):** базовая иерархия `SmartDevice`, классы `SmartLamp`, `SmartThermostat`, `SmartPlug`, `SmartHygrometer`, `SmartRadiator`, маршрутизация и обработка JSON-команд, юнит-тесты устройств.
 - **Подсистема эмуляторов и микро-приложений:** интерфейс `IEmulator`, физические и программные эмуляторы (`ThermostatEmulator`, `RadiatorEmulator`, `PlugEmulator`, `HygrometerEmulator`), периодический `DeviceHeartbeat`, 5 автономных микро-приложений (`apps/app_*.cpp`) и их тесты.
 - **Сетевой шлюз FastAPI (`gateway/`):** проектирование и реализация REST API (`/devices`, `/history`, `/rules`, `/health`), потокового WebSocket (`/ws/telemetry`), нормализации DTO и телеметрии (`schemas.py`), неблокирующего чтения SQLite (`db_service.py`), MQTT-сервиса (`mqtt_service.py`) и полного набора `pytest`-тестов.
-- **Инфраструктура и контейнеризация:** multi-stage `Dockerfile.backend` и `Dockerfile.gateway`, оркестрация `docker-compose.yml` с `healthcheck` и общим томом `data/`, конфигурация Mosquitto 2.x, поддержка часовых поясов (`TZ`), `.dockerignore` и `.env.example`.
+- **Инфраструктура и контейнеризация:** multi-stage `Dockerfile.backend` и `Dockerfile.gateway`, оркестрация `docker-compose.yml` с `healthcheck` и общим томом `data/`, конфигурация Mosquitto 2.x, поддержка часовых поясов (`TZ`), `.dockerignore`, `.env.example` и конфигурация через переменные окружения (`EnvConfig`)
 - **Документация и управление проектом:** администрирование доски Jira и подготовка технической документации (`README.md`, `docs/API.md`, `docs/SmartDevice.md`, `docs/Emulators.md`).
 
 ### Крюк Иван
-- **Серверное C++ ядро и инфраструктура хаба (`SmartHomeApp`):** координация устройств (`DeviceManager`), хранение истории телеметрии в SQLite (`IStorage`, `SQLiteStorage`, `TelemetryHistoryManager`), обёртка MQTT-клиента (`IMqttClient`, `MqttMessageSender`), конфигурация через переменные окружения (`EnvConfig`) и штатное завершение процессов (`GracefulShutdown`).
+- **Серверное C++ ядро и инфраструктура хаба (`SmartHomeApp`):** координация устройств (`DeviceManager`), хранение истории телеметрии в SQLite (`IStorage`, `SQLiteStorage`, `TelemetryHistoryManager`), обёртка MQTT-клиента (`IMqttClient`, `MqttMessageSender`) и штатное завершение процессов (`GracefulShutdown`).
 - **Движок автоматизации и таймеров:** иерархия таймеров (`ITimer`, `OneShotTimer`, `IntervalTimer`), парсер конфигурации (`RuleConfigParser`), движок исполнения правил (`RuleEngine`, `RuleAction`) с горячей перезагрузкой и модульные тесты ядра.
 - **Десктопный клиент на Qt 6 (`gui/`):** сетевой слой (`ApiClient`, `WsClient`, `DtoModels`), дашборд с карточками устройств и быстрыми сценариями, вкладка аналитики на `QtCharts`, управление правилами и диагностикой (`RulesAndSettingsWidget`, `AddRuleDialog` с фильтрацией команд по типу устройства), полный визуальный редизайн (`app.qss`, иконки, боковая навигация) и автотесты на `QtTest`.
 - **Сборка, релизная упаковка и CI/CD:** рефакторинг корневого и GUI `CMakeLists.txt`, скрипты упаковки `SmartHomeGui` в Linux AppImage (`scripts/package_gui_linux.sh`) и Windows portable ZIP (`scripts/package_gui_windows.ps1`), а также GitHub Actions workflow `.github/workflows/release-gui.yml`.
