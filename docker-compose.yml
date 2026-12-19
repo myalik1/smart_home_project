@@ -1,0 +1,86 @@
+x-backend-service: &backend-service
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.backend
+  restart: unless-stopped
+  depends_on:
+    mosquitto:
+      condition: service_healthy
+  environment: &backend-env
+    TZ: ${TZ:-Europe/Minsk}
+    MQTT_BROKER_HOST: mosquitto
+    MQTT_BROKER_PORT: "1883"
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Europe/Minsk}
+    ports:
+      - "${MQTT_PORT:-1883}:1883"
+    volumes:
+      - ./docker/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -p 1883 -t 'healthcheck/ping' -m '1' >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 2s
+
+  hub:
+      <<: *backend-service
+      command: ["/usr/local/bin/SmartHomeApp"]
+      environment:
+        <<: *backend-env
+        DATA_DIR: /app/data
+      volumes:
+        - ./data:/app/data
+
+  gateway:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.gateway
+    image: smart-home-gateway:local
+    restart: unless-stopped
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Europe/Minsk}
+      HOST: "0.0.0.0"
+      PORT: "8001"
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: "1883"
+      SQLITE_DB_PATH: /app/data/smart_home.db
+      RULES_CONFIG_PATH: /app/data/rules.json
+    ports:
+      - "${GATEWAY_PORT:-8001}:8001"
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  app_lamp:
+    <<: *backend-service
+    command: ["/usr/local/bin/app_lamp"]
+
+  app_plug:
+    <<: *backend-service
+    command: ["/usr/local/bin/app_plug"]
+
+  app_radiator:
+    <<: *backend-service
+    command: ["/usr/local/bin/app_radiator"]
+
+  app_thermostat:
+    <<: *backend-service
+    command: ["/usr/local/bin/app_thermostat"]
+
+  app_hygrometer:
+    <<: *backend-service
+    command: ["/usr/local/bin/app_hygrometer"]
