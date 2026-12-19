@@ -13,8 +13,6 @@ cmake-build-*
 gui
 docs
 tests
-data/*.db
-data/*.db-wal
-data/*.db-shm
+data
 .env
 gateway/.env

@@ -1,5 +1,7 @@
 x-backend-service: &backend-service
-  image: smart-home-backend:local
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.backend
   restart: unless-stopped
   depends_on:
     mosquitto:
@@ -27,16 +29,13 @@ services:
       start_period: 2s
 
   hub:
-    <<: *backend-service
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.backend
-    command: ["/usr/local/bin/SmartHomeApp"]
-    environment:
-      <<: *backend-env
-      DATA_DIR: /app/data
-    volumes:
-      - ./data:/app/data
+      <<: *backend-service
+      command: ["/usr/local/bin/SmartHomeApp"]
+      environment:
+        <<: *backend-env
+        DATA_DIR: /app/data
+      volumes:
+        - ./data:/app/data
 
   gateway:
     build:
